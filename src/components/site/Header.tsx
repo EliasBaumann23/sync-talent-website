@@ -8,6 +8,7 @@ const nav = [
   { to: "/industries", label: "Industries" },
   { to: "/atlas-method", label: "Atlas Method" },
   { to: "/knowledge-hub", label: "Knowledge Hub" },
+  { to: "/careers", label: "Careers" },
   { to: "/about", label: "About" },
 ] as const;
 
@@ -37,7 +38,7 @@ export function Header() {
           <Logo />
         </Link>
 
-        <nav className="hidden lg:flex items-center gap-7 text-[13px] font-medium text-ink/80">
+        <nav className="hidden lg:flex items-center gap-4 xl:gap-7 text-[13px] font-medium text-ink/80">
           {nav.map((i) => (
             <Link
               key={i.to}

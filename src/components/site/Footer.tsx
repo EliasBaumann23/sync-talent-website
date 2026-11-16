@@ -8,6 +8,7 @@ const cols = [
     links: [
       { to: "/about", label: "About" },
       { to: "/contact", label: "Contact" },
+      { to: "/careers", label: "Careers" },
     ],
   },
   {
