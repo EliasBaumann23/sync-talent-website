@@ -17,6 +17,6 @@ export const publicJobsQuery=(slug?:string)=>queryOptions({queryKey:['careers-pu
  }
  return jobs;
 }});
-export const adminJobsQuery=queryOptions({queryKey:['careers-admin-jobs'],queryFn:async()=>{let jobs:Job[]=[];for(let offset=0;;offset+=500){const {data,error}=await supabase.from('careers_jobs').select('*').order('updated_at',{ascending:false}).range(offset,offset+499);if(error)throw error;jobs=jobs.concat(data);if(data.length<500)break;}return jobs;}});
+export const adminJobsQuery=queryOptions({queryKey:['careers-admin-jobs'],queryFn:async()=>{let jobs:Job[]=[];for(let offset=0;;offset+=500){const {data,error}=await supabase.from('careers_jobs').select('*').order('updated_at',{ascending:false}).range(offset,offset+499);if(error)throw error;jobs=jobs.concat(data as unknown as Job[]);if(data.length<500)break;}return jobs;}});
 export const clientsQuery=queryOptions({queryKey:['careers-clients'],queryFn:async()=>{let clients:import('./model').Client[]=[];for(let offset=0;;offset+=500){const {data,error}=await supabase.from('careers_clients').select('*').order('name').range(offset,offset+499);if(error)throw error;clients=clients.concat(data);if(data.length<500)break;}return clients;}});
-export const jobQuery=(id:string)=>queryOptions({queryKey:['careers-job',id],queryFn:async()=>{const {data,error}=await supabase.from('careers_jobs').select('*').eq('id',id).single();if(error)throw error;return data;}});
+export const jobQuery=(id:string)=>queryOptions({queryKey:['careers-job',id],queryFn:async()=>{const {data,error}=await supabase.from('careers_jobs').select('*').eq('id',id).single();if(error)throw error;return data as unknown as Job;}});

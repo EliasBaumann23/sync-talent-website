@@ -1,5 +1,5 @@
 import type { Database } from '@/integrations/supabase/types';
-export type Job = Database['public']['Tables']['careers_jobs']['Row'];
+export type Job = Omit<Database['public']['Tables']['careers_jobs']['Row'], 'careers_public_payload'>;
 export type Client = Database['public']['Tables']['careers_clients']['Row'];
 export type PublicJob = Omit<Job, 'id' | 'client_id' | 'created_by' | 'updated_by' | 'created_at' | 'updated_at' | 'client_visibility' | 'client_publication_approved' | 'salary_visibility' | 'status'>;
 export const functions = ['Leadership','Commercial','Finance','Operations','Engineering','Technical / Service','Other'];
