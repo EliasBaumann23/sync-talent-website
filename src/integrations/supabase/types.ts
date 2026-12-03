@@ -22,6 +22,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           active?: boolean
           created_at?: string
@@ -49,6 +50,7 @@ export type Database = {
           updated_at: string
           website: string | null
         }
+        ComputedFields: never
         Insert: {
           country?: string | null
           created_at?: string
@@ -81,6 +83,7 @@ export type Database = {
           new_status: string | null
           previous_status: string | null
         }
+        ComputedFields: never
         Insert: {
           actor_user_id?: string | null
           created_at?: string
@@ -153,7 +156,9 @@ export type Database = {
           updated_at: string
           updated_by: string | null
           work_model: string
+          careers_public_payload: Json | null
         }
+        ComputedFields: "careers_public_payload"
         Insert: {
           about_opportunity?: string
           application_instructions?: string | null
@@ -255,19 +260,20 @@ export type Database = {
       careers_public_positions: {
         Row: {
           expires_at: string | null
-          payload: Json
+          payload: NonNullable<Json>
           published_at: string
           slug: string
         }
+        ComputedFields: never
         Insert: {
           expires_at?: string | null
-          payload: Json
+          payload: NonNullable<Json>
           published_at: string
           slug: string
         }
         Update: {
           expires_at?: string | null
-          payload?: Json
+          payload?: NonNullable<Json>
           published_at?: string
           slug?: string
         }
@@ -283,10 +289,15 @@ export type Database = {
         Returns: Json
       }
       careers_public_payload: {
-        Args: { j: Database["public"]["Tables"]["careers_jobs"]["Row"] }
+        Args: {
+          j: Omit<
+            Database["public"]["Tables"]["careers_jobs"]["Row"],
+            Database["public"]["Tables"]["careers_jobs"]["ComputedFields"]
+          >
+        }
         Returns: Json
       }
-      careers_role: { Args: never; Returns: string }
+      careers_role: { Args: Record<PropertyKey, never>; Returns: string }
     }
     Enums: {
       [_ in never]: never
