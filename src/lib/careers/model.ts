@@ -4,6 +4,12 @@ export type Client = Database['public']['Tables']['careers_clients']['Row'];
 export type PublicJob = Omit<Job, 'id' | 'client_id' | 'created_by' | 'updated_by' | 'created_at' | 'updated_at' | 'client_visibility' | 'client_publication_approved' | 'salary_visibility' | 'status'>;
 export const functions = ['Leadership','Commercial','Finance','Operations','Engineering','Technical / Service','Other'];
 export const statuses = ['draft','active','on_hold','closed','archived'] as const;
+// Approval is a separate action after the identifying fields have been saved.
+export function canApproveNamedClient(initial: Job | undefined, draft: Partial<Job>): boolean {
+ if (!initial || initial.client_visibility !== 'named' || draft.client_visibility !== 'named') return false;
+ const identityFields = ['client_id','public_company_name','public_company_website','public_company_logo_url'] as const;
+ return identityFields.every(key => (initial[key] || null) === (draft[key] || null));
+}
 export function safeHttps(value: string | null | undefined): boolean {
   if (!value) return false;
   try { const url = new URL(value); return url.protocol === 'https:' && !url.username && !url.password && url.hostname.includes('.') && !/\s/.test(value); } catch { return false; }
