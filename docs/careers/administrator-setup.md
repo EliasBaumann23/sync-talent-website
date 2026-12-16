@@ -7,13 +7,35 @@
 - No additional profile table, hardcoded password, email notification or production deployment.
 - Preview entry: `/admin/login`; dashboard: `/admin`; client directory: `/admin/clients`; positions: `/admin/jobs`.
 
-## Owner configuration before publishing
+## Supabase settings (dashboard → Authentication)
 
-1. In Supabase **Authentication → URL Configuration**, preserve existing settings and allow the recovery destination for the editor preview: `https://id-preview--576827f6-0a63-4b47-882f-1a6db1d213fc.lovable.app/reset-password`. Add `https://sync-talent.io/reset-password` for production when the portal is deployed; do not change the site's Netlify hosting.
-2. Verify the existing Supabase email/SMTP delivery configuration. No delivery settings were changed or email sent by this task.
-3. Open the editor preview's `/admin/login`, choose **Forgot password?**, enter **e.baumann@sync-talent.io**, and open the recovery email. Set a password of at least 12 characters. Keep passwords private.
-4. Sign in at `/admin/login`. Confirm Dashboard, Clients and Positions are accessible.
-5. Verify a private draft can be saved, reopened and previewed. Do not publish fictional test vacancies. Use a genuine approved vacancy for production publication acceptance after deployment is separately authorized.
+Nothing below was changed by this work; these are the values to confirm.
+
+1. **URL Configuration → Site URL:** `https://sync-talent.io`
+2. **URL Configuration → Redirect URLs:** add
+   - `https://id-preview--576827f6-0a63-4b47-882f-1a6db1d213fc.lovable.app/reset-password` (preview)
+   - `https://sync-talent.io/reset-password` (production, used once the portal is deployed)
+3. **Sign In / Providers → Email:** enabled (confirmed on). Turn **Allow new users to sign up** off: the portal has no sign-up screen, and although a self-registered account gets no Careers role and sees nothing, there is no reason to accept registrations.
+4. **Emails → SMTP Settings:** confirm which sender is used. Whether a custom SMTP sender is configured could not be seen from here. If recovery emails do not arrive, configure a custom SMTP sender for the sync-talent.io mailbox there.
+5. Optional: **Multi-Factor → TOTP** enabled, so the authenticator setup on the Account Security page works.
+
+## Password setup and first login
+
+The account record shows a password has been set (December 16, 2026 status check). If that was you, skip to step 3.
+
+1. Open `/admin/login` on the preview, choose **Forgot password?**, enter e.baumann@sync-talent.io and send.
+2. Open the email link; it lands on `/reset-password`. Set a password of at least 12 characters. The page signs you out afterwards.
+3. Sign in at `/admin/login`. You should land on the Dashboard with the role label "admin".
+
+## Private acceptance checklist (to be done by Elias; no automated signed-in test is possible on this backend)
+
+1. Clients → Add Client, save, edit, search.
+2. Positions → New Position: save a draft, reopen, Preview.
+3. Publish a confidential position; confirm it appears on `/careers` within about 15 seconds without reloading.
+4. Edit, Pause, Reactivate, Close, Archive, Restore Draft, Duplicate; check Activity History under the editor after each step.
+5. Named client: set visibility to named and save; reopen, tick the approval box, save; then publish.
+6. Salary: tick "Show salary publicly" and confirm it appears; untick and confirm it disappears.
+7. Account Security: change password, optional authenticator; Sign out, then confirm `/admin` returns to sign-in.
 
 ## Named-client publication
 
@@ -24,7 +46,7 @@ Save the named client identity in a non-active position first. Reopen it, approv
 - 56 hosted SQL security assertions passed, including confidentiality, salary redaction, Admin/Editor limits, outsider denials, audit history, publication lifecycle and anonymous expiry filtering.
 - Public changes are read from Supabase in the browser and require no Netlify redeployment. Existing public pages refetch on navigation/window focus; an already-open unfocused page is not a push subscription.
 - Private browser acceptance, password recovery receipt, Auth redirect settings and SMTP remain unverified. The preview session service does not mint sessions for this external, user-managed Supabase project.
-- Latest sandbox check of the public Supabase endpoint returned HTTP 526, blocking connected listing/detail verification. Check the Supabase project's endpoint availability/certificate before acceptance testing; no hosting or security workaround was applied. Whether the same error occurs outside the sandbox is unverified.
-- Sign-in and recovery screens passed desktop/phone layout and form-switching checks; nine focused confidentiality/approval/JobPosting tests passed. No email was submitted.
+- HTTP 526 (December 16): returned by the network edge in front of `https://whshftshatlasonqjsxe.supabase.co/rest/v1/rpc/careers_public_jobs` on one sandbox probe and the browser requests around it. Rechecked the same day: `/auth/v1/health` 200, the public feed 200, certificate valid under normal verification (TLS 1.3). The project URL and publishable key in the app are correct. Nothing was changed; the error has not recurred. If it returns, check the project status page in the Supabase dashboard (a paused or restoring project produces this kind of error).
+- Public browser acceptance passed with one labelled temporary vacancy that was deleted afterwards: draft not public; publish, edit, pause, reactivate, salary hide and close all reached the open page without reload; search and filters; detail page title, index/noindex, JobPosting, apply link; empty, error and retry states; 1440/390/320 widths.
 - Job detail metadata and JobPosting are browser-generated. Dynamic server rendering and a live job sitemap remain deferred; static job titles/social previews and search-engine processing are not guaranteed without the separately discussed Netlify-compatible infrastructure.
 - Netlify hosting, production website and unrelated integrations remain unchanged. This preview work has **not** been deployed.

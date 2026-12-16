@@ -13,13 +13,13 @@
 - [x] Implement administrator login, reset, client management, job editing, private preview and publication lifecycle; align client approvals with the database's separate-save rule.
 - [x] Implement browser-fetched Careers listing, filters, detail pages, approved external application links and public navigation integration.
 - [x] Verify public lifecycle changes without redeployment, confidentiality and authorization in rolled-back connected database tests.
-- [ ] Verify signed-in browser workflows — blocked: preview session service does not support this user-managed Supabase backend; account owner must finish password setup and perform the private UI acceptance checks.
-- [ ] Verify connected public browser listing/detail — blocked: latest Supabase endpoint probe returns HTTP 526 and browser requests fail; database-tool security tests still pass.
-- [ ] Configure and verify owner password recovery delivery — blocked: requires Supabase email/redirect configuration and receipt by Elias; no configuration changed or email sent.
+- [ ] Verify signed-in browser workflows — blocked: no test session can be created for this user-managed Supabase backend; Elias performs the private acceptance checklist in docs/careers/administrator-setup.md.
+- [x] Verify connected public browser listing/detail: live lifecycle test with one labelled temporary vacancy passed and the record was deleted.
 - [ ] Dynamic job SSR/sitemap — intentionally deferred pending approval; Netlify settings and production remain unchanged.
+
 ## Functional acceptance completion
 
-- [ ] Recheck HTTP 526, SSL and frontend configuration; report exact endpoints and manual settings.
-- [ ] Finish role-aware status actions, audit history, public error states and live refresh.
-- [ ] Verify public/private browser workflows where authorized sessions are available and clean temporary records.
-- [ ] Provide administrator activation instructions, preview links and readiness report; do not deploy.
+- [x] Recheck HTTP 526: not reproducible; health and public feed return 200 over verified TLS; app configuration correct, nothing changed.
+- [x] Finish role-aware status actions, audit history, public error states and 15-second live refresh.
+- [x] Public browser acceptance passed (empty, error/retry, filters, detail, JobPosting, publish/edit/pause/reactivate/close without reload, 1440/390/320).
+- [x] Administrator activation instructions, preview links and readiness report written; nothing deployed.
