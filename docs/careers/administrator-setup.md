@@ -14,6 +14,7 @@ Nothing below was changed by this work; these are the values to confirm.
 1. **URL Configuration → Site URL:** `https://sync-talent.io`
 2. **URL Configuration → Redirect URLs:** add
    - `https://id-preview--576827f6-0a63-4b47-882f-1a6db1d213fc.lovable.app/reset-password` (preview)
+   - `https://mexico-talent-guide.lovable.app/reset-password` (public staging address; the preview address above only opens in a browser signed in to Lovable)
    - `https://sync-talent.io/reset-password` (production, used once the portal is deployed)
 3. **Sign In / Providers → Email:** enabled (confirmed on). Turn **Allow new users to sign up** off: the portal has no sign-up screen, and although a self-registered account gets no Careers role and sees nothing, there is no reason to accept registrations.
 4. **Emails → SMTP Settings:** confirm which sender is used. Whether a custom SMTP sender is configured could not be seen from here. If recovery emails do not arrive, configure a custom SMTP sender for the sync-talent.io mailbox there.
