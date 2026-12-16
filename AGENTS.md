@@ -13,3 +13,5 @@
 - Careers public reads must use an allowlisted projection behind a least-privileged, NOLOGIN-owned SQL function, never the private job/client tables; this keeps confidential data outside the anonymous read path.
 - Careers publication authorization, salary validation, immutable first-publication dates and append-only action history must be enforced in database policies/triggers; browser controls alone cannot protect these rules.
 - Careers editor approval readiness must compare saved client identity fields before publication; this mirrors the database's separate named-client approval step without weakening its trigger.
+- Careers public feeds poll the allowlisted RPC while visible and retain local error boundaries; this updates open vacancy pages without infrastructure changes and preserves the public site on connection failures.
+- Careers job history reads append-only events by job ID through authenticated RLS; no UI mutation path may alter audit records.

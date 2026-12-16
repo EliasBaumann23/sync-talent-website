@@ -1,6 +1,13 @@
 import { useRouter } from '@tanstack/react-router';
 import { Button } from '@/components/ui/button';
-import type { ReactNode } from 'react';
+import { Component, type ReactNode } from 'react';
+import { QueryErrorResetBoundary } from '@tanstack/react-query';
+class FeedBoundary extends Component<{children:ReactNode;onReset:()=>void},{failed:boolean}> {
+ state={failed:false};
+ static getDerivedStateFromError(){return {failed:true};}
+ render(){return this.state.failed?<div role="alert" className="py-12"><p>Opportunities are temporarily unavailable. Please try again.</p><Button className="mt-5" variant="outline" onClick={()=>{this.props.onReset();this.setState({failed:false});}}>Try again</Button></div>:this.props.children;}
+}
+export function PublicFeedBoundary({children}:{children:ReactNode}){return <QueryErrorResetBoundary>{({reset})=><FeedBoundary onReset={reset}>{children}</FeedBoundary>}</QueryErrorResetBoundary>;}
 export function Loading(){return <p role="status" className="container-x py-16 text-muted-foreground">Loading…</p>}
 export function Failure(){const router=useRouter();return <div className="container-x py-16" role="alert"><p>Unable to load this page. Please try again.</p><Button className="mt-4" onClick={()=>router.invalidate()}>Try again</Button></div>}
 export function Field({label,children}:{label:string;children:ReactNode}){return <label className="flex min-w-0 flex-col gap-2 text-sm font-medium">{label}{children}</label>}

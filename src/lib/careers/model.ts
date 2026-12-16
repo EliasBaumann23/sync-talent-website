@@ -4,6 +4,17 @@ export type Client = Database['public']['Tables']['careers_clients']['Row'];
 export type PublicJob = Omit<Job, 'id' | 'client_id' | 'created_by' | 'updated_by' | 'created_at' | 'updated_at' | 'client_visibility' | 'client_publication_approved' | 'salary_visibility' | 'status'>;
 export const functions = ['Leadership','Commercial','Finance','Operations','Engineering','Technical / Service','Other'];
 export const statuses = ['draft','active','on_hold','closed','archived'] as const;
+export function positionActions(role: string, status: string): Array<[string,string]> {
+ if (role !== 'admin') return [];
+ if (status === 'archived') return [['duplicate','Duplicate'],['draft','Restore Draft']];
+ return [['duplicate','Duplicate'], ...(status === 'active' ? [['on_hold','Pause']] : [['active', status === 'draft' ? 'Publish' : 'Reactivate']]), ...(status !== 'closed' ? [['closed','Close']] : []), ['archived','Archive']] as Array<[string,string]>;
+}
+export function localDateInput(value: string | null | undefined): string {
+ if (!value) return '';
+ const date = new Date(value);
+ if (!Number.isFinite(date.getTime())) return '';
+ return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0,16);
+}
 // Approval is a separate action after the identifying fields have been saved.
 export function canApproveNamedClient(initial: Job | undefined, draft: Partial<Job>): boolean {
  if (!initial || initial.client_visibility !== 'named' || draft.client_visibility !== 'named') return false;

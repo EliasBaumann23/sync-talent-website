@@ -17,3 +17,9 @@
 - [ ] Verify connected public browser listing/detail — blocked: latest Supabase endpoint probe returns HTTP 526 and browser requests fail; database-tool security tests still pass.
 - [ ] Configure and verify owner password recovery delivery — blocked: requires Supabase email/redirect configuration and receipt by Elias; no configuration changed or email sent.
 - [ ] Dynamic job SSR/sitemap — intentionally deferred pending approval; Netlify settings and production remain unchanged.
+## Functional acceptance completion
+
+- [ ] Recheck HTTP 526, SSL and frontend configuration; report exact endpoints and manual settings.
+- [ ] Finish role-aware status actions, audit history, public error states and live refresh.
+- [ ] Verify public/private browser workflows where authorized sessions are available and clean temporary records.
+- [ ] Provide administrator activation instructions, preview links and readiness report; do not deploy.

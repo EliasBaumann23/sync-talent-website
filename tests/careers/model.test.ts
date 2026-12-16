@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canApproveNamedClient, publicProjection, jobSchema, type Job } from '../../src/lib/careers/model';
+import { canApproveNamedClient, publicProjection, jobSchema, positionActions, localDateInput, type Job } from '../../src/lib/careers/model';
 
 const job = {
   id: 'private-job-id', client_id: 'private-client-id', created_by: 'private-actor', updated_by: 'private-actor',
@@ -13,6 +13,21 @@ const job = {
 } as Job;
 
 describe('Careers publication safeguards', () => {
+  it('offers no publication or lifecycle commands to editors', () => {
+    expect(positionActions('editor','draft')).toEqual([]);
+    expect(positionActions('editor','on_hold')).toEqual([]);
+  });
+  it('requires restoring archived jobs to draft before publishing', () => {
+    expect(positionActions('admin','archived')).toEqual([['duplicate','Duplicate'],['draft','Restore Draft']]);
+  });
+  it('offers pause to admin for active jobs and reactivation for paused jobs', () => {
+    expect(positionActions('admin','active')).toContainEqual(['on_hold','Pause']);
+    expect(positionActions('admin','on_hold')).toContainEqual(['active','Reactivate']);
+  });
+  it('round-trips an expiration date through the local date input without losing its minute', () => {
+    const original='2027-03-01T12:30:00Z';
+    expect(new Date(localDateInput(original)).toISOString()).toBe(original.replace('00Z','00.000Z'));
+  });
   it('requires a saved named identity before approval', () => {
     expect(canApproveNamedClient(undefined, job)).toBe(false);
     expect(canApproveNamedClient(job, job)).toBe(true);
