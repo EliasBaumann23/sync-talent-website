@@ -21,7 +21,7 @@ Nothing below was changed by this work; these are the values to confirm.
 
 ## Password setup and first login
 
-The account record shows a password has been set (December 16, 2026 status check). If that was you, skip to step 3.
+Status on December 16, 2026: the account exists and is confirmed, but no recovery email has been requested and nobody has signed in yet. No usable password is known to anyone, so start with step 1.
 
 1. Open `/admin/login` on the preview, choose **Forgot password?**, enter e.baumann@sync-talent.io and send.
 2. Open the email link; it lands on `/reset-password`. Set a password of at least 12 characters. The page signs you out afterwards.
