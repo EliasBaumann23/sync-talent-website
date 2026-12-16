@@ -14,5 +14,6 @@
 - [x] Implement browser-fetched Careers listing, filters, detail pages, approved external application links and public navigation integration.
 - [x] Verify public lifecycle changes without redeployment, confidentiality and authorization in rolled-back connected database tests.
 - [ ] Verify signed-in browser workflows — blocked: preview session service does not support this user-managed Supabase backend; account owner must finish password setup and perform the private UI acceptance checks.
+- [ ] Verify connected public browser listing/detail — blocked: latest Supabase endpoint probe returns HTTP 526 and browser requests fail; database-tool security tests still pass.
 - [ ] Configure and verify owner password recovery delivery — blocked: requires Supabase email/redirect configuration and receipt by Elias; no configuration changed or email sent.
 - [ ] Dynamic job SSR/sitemap — intentionally deferred pending approval; Netlify settings and production remain unchanged.

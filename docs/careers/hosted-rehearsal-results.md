@@ -90,3 +90,7 @@ The role-check repair retains its restricted owner, SECURITY DEFINER, pg_catalog
 Private signed-in UI acceptance tests are **NOT EXECUTED**: `lovable auth-session --json --self` explicitly refuses session creation for this user-managed Supabase backend. No impersonation link, token or bypass was created. SQL rehearsal success is not claimed as authenticated browser verification.
 
 Administrator password setup and email receipt remain owner actions. See `administrator-setup.md`. No deployment or SSR infrastructure change is included.
+
+Latest public endpoint probe returned **HTTP 526** from the Supabase URL, with no CORS response header. Browser feed requests fail with `net::ERR_FAILED`; connected public listing/detail acceptance is therefore blocked by the external endpoint connection, not reported as passing. Database read tools still succeed. This does not establish whether the same failure occurs outside the sandbox.
+
+Sign-in layout passed at 1440, 390 and 320px with no overflow. Recovery form switching and missing-link rejection passed, with zero uncaught browser errors. No recovery email was submitted. Nine focused TypeScript safeguards tests passed. The earlier local PostgreSQL proposal suite could not run because its isolated socket `/tmp/careers-sql` is absent; zero tests executed there, not a security-rule failure.
