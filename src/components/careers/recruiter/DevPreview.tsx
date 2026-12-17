@@ -38,7 +38,8 @@ export default function RecruiterDevPreview() {
       <div className="container-x py-8">
         <p className="eyebrow">Job Management Portal</p>
         <div className="mt-8">
-          <QueryClientProvider client={client}>
+          {/* The key remounts the screens with the new data source and an empty cache whenever the role or data set changes. */}
+          <QueryClientProvider key={`${role}-${dataset}`} client={client}>
             <RecruiterProvider value={value}>{open ? <ApplicationDetailView key={open} id={open} /> : <ApplicationsDashboard />}</RecruiterProvider>
           </QueryClientProvider>
         </div>

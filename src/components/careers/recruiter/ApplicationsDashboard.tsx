@@ -195,16 +195,20 @@ function TableView({ filters }: { filters: Filters }) {
 
 function KanbanView({ filters }: { filters: Filters }) {
   const columns = filters.status ? [filters.status] : APPLICATION_STATUSES;
+  const [problem, setProblem] = useState('');
   return (
+    <>
+    {problem && <div role="alert" className="mt-6 flex flex-wrap items-start justify-between gap-3 border-l-2 border-destructive pl-4 text-sm" data-testid="kanban-problem"><p className="min-w-0 break-words">{problem}</p><Button variant="ghost" size="sm" onClick={() => setProblem('')}>Dismiss</Button></div>}
     <section aria-label="Recruitment pipeline" className="mt-6 overflow-x-auto pb-4" data-testid="apps-kanban" tabIndex={0}>
       <div className="flex min-w-max gap-4">
-        {columns.map((status) => <KanbanColumn key={`${status}-${JSON.stringify(filters)}`} status={status} filters={filters} />)}
+        {columns.map((status) => <KanbanColumn key={`${status}-${JSON.stringify(filters)}`} status={status} filters={filters} onProblem={setProblem} />)}
       </div>
     </section>
+    </>
   );
 }
 
-function KanbanColumn({ status, filters }: { status: AppStatus; filters: Filters }) {
+function KanbanColumn({ status, filters, onProblem }: { status: AppStatus; filters: Filters; onProblem: (message: string) => void }) {
   const { api, LinkTo } = useRecruiter();
   const [limit, setLimit] = useState(KANBAN_STEP);
   const query = useQuery({ queryKey: [APPS_KEY, 'list', filters, status, limit], queryFn: () => api.list(filters, { status, offset: 0, limit }), placeholderData: keepPreviousData });
@@ -227,7 +231,7 @@ function KanbanColumn({ status, filters }: { status: AppStatus; filters: Filters
                   <div className="mt-2 flex flex-wrap items-center justify-between gap-2"><time className="text-xs text-muted-foreground" dateTime={row.submitted_at}>{formatDate(row.submitted_at)}</time><CvBadge state={row.cv} /></div>
                   <div className="mt-3 flex flex-wrap items-start gap-2">
                     <Button asChild variant="outline" size="sm"><LinkTo id={row.id} aria-label={`Open application of ${name}`}>Open</LinkTo></Button>
-                    <StatusControl id={row.id} status={row.status} anonymized={row.anonymized} name={name} compact />
+                    <StatusControl id={row.id} status={row.status} anonymized={row.anonymized} name={name} compact onProblem={onProblem} />
                   </div>
                 </li>
               );

@@ -25,7 +25,8 @@ export function CvBadge({ state }: { state: CvState }) {
 
 // One status control for the Kanban cards and the detail page. The new status is shown only after the database confirmed it:
 // on success, failure or conflict every workspace query is refreshed from the server.
-export function StatusControl({ id, status, anonymized, name, compact = false }: { id: string; status: string; anonymized: boolean; name: string; compact?: boolean }) {
+// `onProblem` lets a list show the message in a fixed place, because a refreshed card may move to another column.
+export function StatusControl({ id, status, anonymized, name, compact = false, onProblem }: { id: string; status: string; anonymized: boolean; name: string; compact?: boolean; onProblem?: (message: string) => void }) {
   const { api, role } = useRecruiter();
   const qc = useQueryClient();
   const [pending, setPending] = useState<Transition | null>(null);
@@ -35,6 +36,7 @@ export function StatusControl({ id, status, anonymized, name, compact = false }:
       const result = await api.changeStatus(id, status, to);
       if (result === 'conflict') throw new Error('This application was changed by someone else in the meantime. The latest information is now shown; nothing was overwritten.');
     },
+    onError: (error) => onProblem?.(`${name}: ${error.message}`),
     onSettled: async () => {
       setPending(null);
       await qc.invalidateQueries({ queryKey: [APPS_KEY] });
@@ -60,7 +62,7 @@ export function StatusControl({ id, status, anonymized, name, compact = false }:
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
-      {change.error && <p role="alert" className="mt-2 text-xs text-destructive">{change.error.message}</p>}
+      {change.error && !onProblem && <p role="alert" className="mt-2 text-xs text-destructive">{change.error.message}</p>}
       <Dialog open={!!pending} onOpenChange={(open) => { if (!open && !change.isPending) setPending(null); }}>
         <DialogContent>
           <DialogHeader>
