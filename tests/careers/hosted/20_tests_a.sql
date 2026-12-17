@@ -33,8 +33,9 @@ SELECT pg_temp.test('05', $t$
  PERFORM pg_temp.eq('s', $q$select event_type from public.careers_application_events where application_id='{a}'$q$, 'submitted');
 $t$);
 SELECT pg_temp.test('06', $t$
- DECLARE j text; BEGIN PERFORM pg_temp.cand('c'); FOREACH j IN ARRAY ARRAY['jc','je','jd'] LOOP
+ DECLARE j text; BEGIN PERFORM pg_temp.cand('c'); FOREACH j IN ARRAY ARRAY['jc','jd'] LOOP
   PERFORM pg_temp.f('s', format($q$insert into public.careers_applications(job_id,candidate_id) values('{%s}','{c}')$q$, j), 'not accepting applications'); END LOOP; END;
+ PERFORM pg_temp.ne('expired vacancy NOT EXECUTED: an active vacancy with a past expiry arises only as time passes; inside one transaction it would need the existing careers_jobs triggers switched off, which this rehearsal does not do');
 $t$);
 SELECT pg_temp.test('07', $t$
  PERFORM pg_temp.app('a', 'jo', 'Ana.Fictional@Example.invalid ', ',idempotency_key', $q$,'11111111-1111-4111-8111-111111111111'$q$); PERFORM pg_temp.cand('c');

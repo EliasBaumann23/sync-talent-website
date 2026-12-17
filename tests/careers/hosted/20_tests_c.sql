@@ -52,8 +52,7 @@ SELECT pg_temp.test('37', $t$
  PERFORM pg_temp.eq('aE', pg_temp.use('g'), '{g}');
 $t$);
 SELECT pg_temp.test('38', $t$
- PERFORM pg_temp.rel('a', 43); PERFORM pg_temp.sv('g', 's', pg_temp.gq('a_d','a','A','e'));
- PERFORM pg_temp.x('p', $q$alter table public.careers_download_grants disable trigger user; update public.careers_download_grants set expires_at=now()-interval '1 second' where id='{g}'; alter table public.careers_download_grants enable trigger user$q$);
+ PERFORM pg_temp.rel('a', 43); PERFORM pg_temp.sv('g', 's', pg_temp.gq('a_d','a','A','e','5 milliseconds')); PERFORM pg_sleep(0.05);
  PERFORM pg_temp.f('aA', pg_temp.use('g'), 'has expired');
  PERFORM pg_temp.eq('s', $q$select (used_at is null)::text from public.careers_download_grants where id='{g}'$q$, 'true');
 $t$);

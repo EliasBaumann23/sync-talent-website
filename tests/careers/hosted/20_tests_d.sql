@@ -107,8 +107,9 @@ SELECT pg_temp.test('X3', $t$
  PERFORM pg_temp.info('members of authenticated/service_role/anon: '||(SELECT string_agg(m.member::regrole||'>'||m.roleid::regrole||CASE WHEN m.inherit_option THEN '(inherits)' ELSE '' END, ',' ORDER BY 1) FROM pg_auth_members m WHERE m.roleid::regrole::text IN ('anon','authenticated','service_role')));
 $t$);
 SELECT pg_temp.test('X4', $t$
+ PERFORM pg_temp.c(pg_temp.sub('{fp0}') = pg_temp.sub('{fpre}'), 'existing objects at the start of the transaction differ from the pre-rehearsal read-only fingerprint: '||pg_temp.sub('{fp0}'));
  PERFORM pg_temp.c(pg_temp.fp0() = pg_temp.sub('{fp0}'), 'existing Careers objects changed: '||pg_temp.fp0()||' vs '||pg_temp.sub('{fp0}'));
- PERFORM pg_temp.info('existing-object fingerprint before '||pg_temp.sub('{fp0}')||' after '||pg_temp.fp0());
+ PERFORM pg_temp.info('existing-object fingerprint: pre-rehearsal '||pg_temp.sub('{fpre}')||', at start '||pg_temp.sub('{fp0}')||' after '||pg_temp.fp0());
  PERFORM pg_temp.info('new-object fingerprint (15 tables, 13 functions: columns, constraints, indexes, policies, triggers, owners, grants, function bodies) '||pg_temp.fp(pg_temp.nt(), ARRAY['careers_actor','careers_validate_application','careers_validate_candidate','careers_stamp_staff_row','careers_block_change','careers_guard_note','careers_guard_document','careers_guard_download_grant','careers_app_audit','careers_apply_limit_hit','careers_apply_limits_purge','careers_job_start','careers_job_finish'], false));
  PERFORM pg_temp.info('schema public ACL entries added: '||(SELECT coalesce(string_agg(a, ','), 'none') FROM (SELECT unnest(nspacl)::text AS a FROM pg_namespace WHERE nspname='public' EXCEPT SELECT unnest(pg_temp.sub('{nsacl0}')::text[])) q));
  PERFORM pg_temp.info('ran as '||current_user||' (session '||session_user||', superuser '||(SELECT rolsuper FROM pg_roles WHERE rolname=current_user)||'), PostgreSQL '||current_setting('server_version'));

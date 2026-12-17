@@ -2,7 +2,8 @@
 INSERT INTO ids VALUES ('A','6e1ae108-2980-44f1-a777-bddd8918cf6f'),('E','33f944e5-6929-4574-94fe-cd1d1b7a928d'),('O','a9d050d6-a4e5-4a72-a189-c0ea300fb7fb'),('L','04b1f76f-be03-427f-8d78-8f572617e473'),
  ('H', repeat('a',64)), ('U','update public.careers_application_documents set '), ('REL', $$bucket='careers-cv', released_at=now()$$),
  ('DI','insert into public.careers_application_documents(application_id,storage_path,original_filename,detected_type,size_bytes,sha256'),
- ('EV', $$select string_agg(event_type, ',' order by event_type) from public.careers_application_events where$$), ('CL', gen_random_uuid()::text);
+ ('EV', $$select string_agg(event_type, ',' order by event_type) from public.careers_application_events where$$), ('CL', gen_random_uuid()::text),
+ ('fpre','62c6c2108d945d142d3ca750588afc94');  -- fingerprint of the existing Careers objects taken read-only before the rehearsal
 CREATE FUNCTION pg_temp.nt() RETURNS text[] LANGUAGE sql AS $f$ SELECT ARRAY['careers_privacy_notices','careers_retention_settings','careers_candidates','careers_applications','careers_application_documents',
  'careers_consents','careers_application_notes','careers_application_events','careers_data_requests','careers_erasure_log','careers_email_outbox','careers_apply_limits','careers_upload_intents','careers_download_grants','careers_job_runs'] $f$;
 CREATE FUNCTION pg_temp.sub(q text) RETURNS text LANGUAGE plpgsql AS $f$
@@ -69,14 +70,12 @@ CREATE FUNCTION pg_temp.mj(slug text) RETURNS void LANGUAGE sql AS $f$
 SELECT set_config('r.t','setup',true);
 SELECT pg_temp.x('p', $q$insert into public.careers_admin_users(user_id,role) values ('{A}','admin'),('{E}','editor'),('{L}','editor')$q$);
 DO $$ DECLARE s text; BEGIN
- FOREACH s IN ARRAY ARRAY['open','closed','expiring','draft'] LOOP
+ FOREACH s IN ARRAY ARRAY['open','closed','draft'] LOOP
   PERFORM pg_temp.x('aA', format($q$insert into public.careers_jobs(slug,title,location_display,summary,about_opportunity,mandate,responsibilities,candidate_profile,opportunity_offers,public_company_description,application_url) values('rehearsal-%s-role','Fictional Role','Mexico','S','A','M','R','P','O','D','https://example.com/apply')$q$, s));
   IF s <> 'draft' THEN PERFORM pg_temp.x('aA', format($q$update public.careers_jobs set status='active' where slug='rehearsal-%s-role'$q$, s)); END IF;
   PERFORM pg_temp.sv('j'||left(s,1), 'p', format($q$select id from public.careers_jobs where slug='rehearsal-%s-role'$q$, s));
  END LOOP;
  PERFORM pg_temp.x('aA', $q$update public.careers_jobs set status='closed' where id='{jc}'$q$);
- -- A past expiry can only come from time passing; simulate it on the fictional vacancy as the table owner with triggers off.
- PERFORM pg_temp.x('p', $q$alter table public.careers_jobs disable trigger user; update public.careers_jobs set expires_at=now()-interval '1 hour' where id='{je}'; alter table public.careers_jobs enable trigger user$q$);
  PERFORM pg_temp.sv('N', 'aA', $q$insert into public.careers_privacy_notices(version,language,effective_from,content_sha256,public_url) values('test-1','en',now(),repeat('b',64),'https://example.com/privacy') returning id$q$);
  PERFORM pg_temp.sv('C', 'aA', $q$insert into public.careers_clients(id,name,website,internal_notes) values ('{CL}','Secret Client','https://secret.example','Private note') returning id$q$);
 END $$;
