@@ -51,3 +51,10 @@ Save the named client identity in a non-active position first. Reopen it, approv
 - Public browser acceptance passed with one labelled temporary vacancy that was deleted afterwards: draft not public; publish, edit, pause, reactivate, salary hide and close all reached the open page without reload; search and filters; detail page title, index/noindex, JobPosting, apply link; empty, error and retry states; 1440/390/320 widths.
 - Job detail metadata and JobPosting are browser-generated. Dynamic server rendering and a live job sitemap remain deferred; static job titles/social previews and search-engine processing are not guaranteed without the separately discussed Netlify-compatible infrastructure.
 - Netlify hosting, production website and unrelated integrations remain unchanged. This preview work has **not** been deployed.
+## Password recovery fix (17 Dec 2026)
+
+Cause: the sign-in client verifies the recovery link and removes it from the address bar while the app is still loading. The reset page looked for the link only after it mounted, so it found nothing and showed "Open a valid password recovery link" although the link had been accepted (auth log: `/verify` 303 followed by `/user` 200).
+
+Fix: `src/lib/careers/recovery.ts` records the recovery at startup (imported by the root route); `/reset-password` waits for the client to finish, then shows the form only when a recovery was recorded **and** a signed-in session exists. Used or expired links show their own message. No backend, policy or sign-in setting changed.
+
+Each recovery link works once. A link opened before this fix was consumed and cannot be reused; a new one is needed after the corrected page is on the address used for activation.
