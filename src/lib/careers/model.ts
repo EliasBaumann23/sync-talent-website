@@ -4,8 +4,12 @@ export type Client = Database['public']['Tables']['careers_clients']['Row'];
 export type PublicJob = Omit<Job, 'id' | 'client_id' | 'created_by' | 'updated_by' | 'created_at' | 'updated_at' | 'client_visibility' | 'client_publication_approved' | 'salary_visibility' | 'status'>;
 export const functions = ['Leadership','Commercial','Finance','Operations','Engineering','Technical / Service','Other'];
 export const statuses = ['draft','active','on_hold','closed','archived'] as const;
-export function positionActions(role: string, status: string): Array<[string,string]> {
+// Native applications are switched off in the database; the interface offers no publication for a native vacancy.
+export const nativeUnavailable = 'Native applications are not available yet. A native vacancy can be saved as a draft but cannot be published.';
+export function publicationBlocked(method: string | null | undefined): boolean { return method === 'native'; }
+export function positionActions(role: string, status: string, method?: string): Array<[string,string]> {
  if (role !== 'admin') return [];
+ if (publicationBlocked(method) && status !== 'archived') return positionActions(role, status).filter(([target]) => target !== 'active');
  if (status === 'archived') return [['duplicate','Duplicate'],['draft','Restore Draft']];
  return [['duplicate','Duplicate'], ...(status === 'active' ? [['on_hold','Pause']] : [['active', status === 'draft' ? 'Publish' : 'Reactivate']]), ...(status !== 'closed' ? [['closed','Close']] : []), ['archived','Archive']] as Array<[string,string]>;
 }
@@ -28,7 +32,7 @@ export function safeHttps(value: string | null | undefined): boolean {
 export function publicProjection(job: Job): PublicJob {
  const named = job.client_visibility === 'named' && job.client_publication_approved;
  const { id,client_id,created_by,updated_by,created_at,updated_at,client_visibility,client_publication_approved,salary_visibility,status,...fields } = job;
- return {...fields,public_company_name:named?job.public_company_name:null,public_company_website:named?job.public_company_website:null,public_company_logo_url:named?job.public_company_logo_url:null,salary_min:salary_visibility?job.salary_min:null,salary_max:salary_visibility?job.salary_max:null,salary_currency:salary_visibility?job.salary_currency:null,salary_period:salary_visibility?job.salary_period:null,salary_notes:salary_visibility?job.salary_notes:null};
+ return {...fields,application_url:job.application_method==='native'?null:job.application_url,public_company_name:named?job.public_company_name:null,public_company_website:named?job.public_company_website:null,public_company_logo_url:named?job.public_company_logo_url:null,salary_min:salary_visibility?job.salary_min:null,salary_max:salary_visibility?job.salary_max:null,salary_currency:salary_visibility?job.salary_currency:null,salary_period:salary_visibility?job.salary_period:null,salary_notes:salary_visibility?job.salary_notes:null};
 }
 export function jobSchema(job: PublicJob) {
  if (!job.published_at || !safeHttps(job.application_url)) return null;

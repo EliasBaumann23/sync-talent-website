@@ -817,6 +817,7 @@ export type Database = {
         Row: {
           about_opportunity: string
           application_instructions: string | null
+          application_method: string
           application_url: string | null
           candidate_profile: string
           city: string | null
@@ -863,6 +864,7 @@ export type Database = {
         Insert: {
           about_opportunity?: string
           application_instructions?: string | null
+          application_method?: string
           application_url?: string | null
           candidate_profile?: string
           city?: string | null
@@ -907,6 +909,7 @@ export type Database = {
         Update: {
           about_opportunity?: string
           application_instructions?: string | null
+          application_method?: string
           application_url?: string | null
           candidate_profile?: string
           city?: string | null
@@ -1108,6 +1111,10 @@ export type Database = {
       careers_job_start: {
         Args: { p_job: string; p_max_runtime: string }
         Returns: string
+      }
+      careers_native_applications_enabled: {
+        Args: Record<PropertyKey, never>
+        Returns: boolean
       }
       careers_public_jobs: {
         Args: { job_slug?: string; page_offset?: number; page_size?: number }

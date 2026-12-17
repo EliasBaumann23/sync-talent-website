@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canApproveNamedClient, publicProjection, jobSchema, positionActions, localDateInput, type Job } from '../../src/lib/careers/model';
+import { publicationBlocked, canApproveNamedClient, publicProjection, jobSchema, positionActions, localDateInput, type Job } from '../../src/lib/careers/model';
 
 const job = {
   id: 'private-job-id', client_id: 'private-client-id', created_by: 'private-actor', updated_by: 'private-actor',
@@ -67,5 +67,17 @@ describe('Careers publication safeguards', () => {
   });
   it('does not generate JobPosting for an expired vacancy', () => {
     expect(jobSchema(publicProjection({ ...job, expires_at: '2020-01-01T00:00:00Z' }))).toBeNull();
+  });
+  it('offers no publication for a native vacancy and keeps the other admin actions', () => {
+    expect(publicationBlocked('native')).toBe(true);
+    expect(publicationBlocked('external')).toBe(false);
+    expect(positionActions('admin','draft','native').map(([target]) => target)).toEqual(['duplicate','closed','archived']);
+    expect(positionActions('admin','on_hold','native').map(([target]) => target)).not.toContain('active');
+    expect(positionActions('admin','draft','external')).toContainEqual(['active','Publish']);
+    expect(positionActions('editor','draft','native')).toEqual([]);
+  });
+  it('never shows an external address for a native vacancy', () => {
+    expect(publicProjection({ ...job, application_method: 'native' }).application_url).toBeNull();
+    expect(publicProjection({ ...job, application_method: 'external' }).application_url).toBe('https://apply.example/job');
   });
 });
