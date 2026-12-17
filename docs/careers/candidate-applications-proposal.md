@@ -4,6 +4,8 @@ Status (17 Dec 2026): revision 2 approved in principle by Elias; revision 3 reco
 
 Companion documents: `docs/careers/applications-infrastructure-review.md` (scanner options and attachmentAV review, Cloudflare R2 backup design, Resend setup instructions) and `docs/careers/proposed-applications-migration-c-schedules.sql` (scheduler draft, for separate approval).
 
+Note (17 Dec 2026): Migration A is now revision 4 after an independent review; see `migration-a-rev4-review.md` and `applications-acceptance-requirements.md`. Where this proposal differs, those prevail. Scope is frozen; this document was not revised.
+
 Launch gate: no real candidate data until the bilingual privacy notice, malware protection, backup strategy and end-to-end security tests are approved, and Supabase is on Pro.
 
 ## 0. Approved decisions

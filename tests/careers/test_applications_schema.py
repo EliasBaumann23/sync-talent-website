@@ -6,6 +6,7 @@ import re, subprocess, unittest
 from concurrent.futures import ThreadPoolExecutor
 
 ADMIN = '00000000-0000-0000-0000-0000000000a1'; EDITOR = '00000000-0000-0000-0000-0000000000a2'; OUTSIDER = '00000000-0000-0000-0000-0000000000a3'
+LEAVER = '00000000-0000-0000-0000-0000000000a4'   # fictional staff member whose access is revoked during a test
 NEW_TABLES = ['careers_privacy_notices', 'careers_retention_settings', 'careers_candidates', 'careers_applications', 'careers_application_documents',
               'careers_consents', 'careers_application_notes', 'careers_application_events', 'careers_data_requests', 'careers_erasure_log',
               'careers_email_outbox', 'careers_apply_limits', 'careers_upload_intents', 'careers_download_grants', 'careers_job_runs']
@@ -29,8 +30,8 @@ def svc(query): return ok(query, 'service_role')
 class Applications(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        ok(f"insert into auth.users values ('{ADMIN}'),('{EDITOR}'),('{OUTSIDER}');"
-           f"insert into public.careers_admin_users(user_id,role) values ('{ADMIN}','admin'),('{EDITOR}','editor');")
+        ok(f"insert into auth.users values ('{ADMIN}'),('{EDITOR}'),('{OUTSIDER}'),('{LEAVER}');"
+           f"insert into public.careers_admin_users(user_id,role) values ('{ADMIN}','admin'),('{EDITOR}','editor'),('{LEAVER}','editor');")
         for slug in ['open-role', 'closed-role', 'expiring-role', 'draft-role']:
             ok(f"""insert into public.careers_jobs(slug,title,location_display,summary,about_opportunity,mandate,responsibilities,candidate_profile,opportunity_offers,public_company_description,application_url)
                values('{slug}','Fictional Role','Mexico','S','A','M','R','P','O','D','https://example.com/apply');""", 'authenticated', ADMIN)
@@ -40,7 +41,7 @@ class Applications(unittest.TestCase):
         # Expiry in the past can only be produced by time passing; simulate it as the table owner with triggers off.
         ok("alter table public.careers_jobs disable trigger user; update public.careers_jobs set expires_at=now()-interval '1 hour' where slug='expiring-role'; alter table public.careers_jobs enable trigger user;")
         cls.job = {s: ok(f"select id from public.careers_jobs where slug='{s}'") for s in ['open-role', 'closed-role', 'expiring-role', 'draft-role']}
-        cls.notice = svc("insert into public.careers_privacy_notices(version,language,effective_from,content_sha256,public_url) values('test-1','en',now(),repeat('b',64),'https://example.com/privacy') returning id")
+        cls.notice = ok("insert into public.careers_privacy_notices(version,language,effective_from,content_sha256,public_url) values('test-1','en',now(),repeat('b',64),'https://example.com/privacy') returning id", 'authenticated', ADMIN)
 
     # helpers ------------------------------------------------------------------------------------
     def fails(self, query, role, uid, contains):
@@ -170,9 +171,10 @@ class Applications(unittest.TestCase):
         for uid in (ADMIN, EDITOR):
             self.fails(f"update public.careers_application_notes set body='x' where id='{note}'", 'authenticated', uid, 'permission denied')
             self.fails(f"delete from public.careers_application_notes where id='{note}'", 'authenticated', uid, 'permission denied')
-        self.fails(f"delete from public.careers_application_notes where id='{note}'", 'service_role', '', 'append-only')
-        self.fails(f"update public.careers_application_notes set author_user_id='{ADMIN}' where id='{note}'", 'service_role', '', 'append-only')
-        svc(f"update public.careers_application_notes set body='[erased]' where id='{note}'")  # erasure redaction only
+        self.fails(f"delete from public.careers_application_notes where id='{note}'", 'service_role', '', 'permission denied')
+        self.fails(f"update public.careers_application_notes set author_user_id='{ADMIN}' where id='{note}'", 'service_role', '', 'permission denied')
+        self.fails(f"delete from public.careers_application_notes where id='{note}'", 'postgres', '', 'append-only')
+        self.fails(f"update public.careers_application_notes set author_user_id='{ADMIN}' where id='{note}'", 'postgres', '', 'append-only')
         self.assertEqual(svc(f"select count(*) from public.careers_application_events where application_id='{app}' and event_type='note_added'"), '1')
 
     def test_15_activity_history_is_append_only_for_everyone(self):
@@ -181,8 +183,9 @@ class Applications(unittest.TestCase):
             self.fails(f"insert into public.careers_application_events(application_id,event_type) values('{app}','forged')", 'authenticated', uid, 'permission denied')
             self.fails('update public.careers_application_events set event_type=\'x\'', 'authenticated', uid, 'permission denied')
             self.fails('delete from public.careers_application_events', 'authenticated', uid, 'permission denied')
-        self.fails(f"update public.careers_application_events set event_type='x' where application_id='{app}'", 'service_role', '', 'append-only')
-        self.fails(f"delete from public.careers_application_events where application_id='{app}'", 'service_role', '', 'append-only')
+        self.fails(f"update public.careers_application_events set event_type='x' where application_id='{app}'", 'service_role', '', 'permission denied')
+        self.fails(f"delete from public.careers_application_events where application_id='{app}'", 'service_role', '', 'permission denied')
+        self.fails(f"update public.careers_application_events set event_type='x' where application_id='{app}'", 'postgres', '', 'append-only')
         self.fails(f"delete from public.careers_application_events where application_id='{app}'", 'postgres', '', 'append-only')
 
     def test_16_consent_ledger(self):
@@ -194,8 +197,10 @@ class Applications(unittest.TestCase):
         self.fails(f"insert into public.careers_consents{row}'withdrawn','{self.notice}','en','staff_recorded')", 'authenticated', EDITOR, 'row-level security')
         cid = ok(f"insert into public.careers_consents{row}'withdrawn','{self.notice}','en','staff_recorded') returning id", 'authenticated', ADMIN)
         self.assertEqual(svc(f"select recorded_by from public.careers_consents where id='{cid}'"), ADMIN)
-        self.fails(f"update public.careers_consents set action='granted' where id='{cid}'", 'service_role', '', 'append-only')
-        self.fails(f"delete from public.careers_consents where id='{cid}'", 'service_role', '', 'append-only')
+        self.fails(f"update public.careers_consents set action='granted' where id='{cid}'", 'service_role', '', 'permission denied')
+        self.fails(f"delete from public.careers_consents where id='{cid}'", 'service_role', '', 'permission denied')
+        self.fails(f"update public.careers_consents set action='granted' where id='{cid}'", 'postgres', '', 'append-only')
+        self.fails(f"delete from public.careers_consents where id='{cid}'", 'postgres', '', 'append-only')
         self.fails(f"insert into public.careers_consents(application_id,purpose,action,notice_id,language) values('{app}','recruitment','granted','{'0'*8}-0000-0000-0000-{'0'*12}','en')", 'service_role', '', 'foreign key')
         self.assertEqual(svc(f"select count(*) from public.careers_application_events where application_id='{app}' and event_type like 'consent_%'"), '3')
 
@@ -205,30 +210,46 @@ class Applications(unittest.TestCase):
         ok(ins % 'v-ad', 'authenticated', ADMIN)
         self.fails(ins % 'v-ad', 'authenticated', ADMIN, 'duplicate key')
         self.fails("update public.careers_privacy_notices set version='x'", 'authenticated', ADMIN, 'permission denied')
-        self.fails("update public.careers_privacy_notices set version='x'", 'service_role', '', 'append-only')
+        self.fails("update public.careers_privacy_notices set version='x'", 'service_role', '', 'permission denied')
+        self.fails("update public.careers_privacy_notices set version='x'", 'postgres', '', 'append-only')
 
     # documents and quarantine -------------------------------------------------------------------
     def test_18_documents_quarantine_rules(self):
         app, _ = self.application()
         path = '22222222-2222-4222-8222-222222222222/33333333-3333-4333-8333-333333333333'
+        U = "update public.careers_application_documents set "
         doc = svc(f"insert into public.careers_application_documents(application_id,storage_path,original_filename,detected_type,size_bytes,sha256) values('{app}','{path}','cv.pdf','pdf',1024,repeat('d',64)) returning id")
-        self.assertEqual(svc(f"select bucket||'|'||scan_status from public.careers_application_documents where id='{doc}'"), 'careers-cv-quarantine|pending')
-        self.assertEqual(ok(f"select scan_status from public.careers_application_documents where id='{doc}'", 'authenticated', EDITOR), 'pending')
-        for col in ['storage_path', 'sha256', 'bucket', '*']:
+        self.assertEqual(svc(f"select bucket||'|'||inspection_status||'|'||scan_status from public.careers_application_documents where id='{doc}'"), 'careers-cv-quarantine|pending|pending')
+        self.assertEqual(ok(f"select inspection_status||'|'||scan_status from public.careers_application_documents where id='{doc}'", 'authenticated', EDITOR), 'pending|pending')
+        for col in ['storage_path', 'sha256', 'bucket', 'scan_engine', 'inspection_engine', '*']:
             with self.subTest(col=col): self.fails(f"select {col} from public.careers_application_documents", 'authenticated', ADMIN, 'permission denied')
-        self.fails(f"update public.careers_application_documents set scan_status='clean' where id='{doc}'", 'authenticated', ADMIN, 'permission denied')
+        self.fails(U + f"scan_status='clean' where id='{doc}'", 'authenticated', ADMIN, 'permission denied')
+        self.fails(U + f"inspection_status='passed' where id='{doc}'", 'authenticated', ADMIN, 'permission denied')
+        # No release with both checks pending, whatever else is set.
+        self.fails(U + f"bucket='careers-cv', released_at=now() where id='{doc}'", 'service_role', '', 'violates check constraint')
+        self.fails(U + f"bucket='careers-cv' where id='{doc}'", 'service_role', '', 'violates check constraint')          # bucket without release
+        self.fails(U + f"released_at=now() where id='{doc}'", 'service_role', '', 'violates check constraint')            # release without bucket
+        # A result must name the check that produced it.
+        self.fails(U + f"inspection_status='passed' where id='{doc}'", 'service_role', '', 'violates check constraint')
+        self.fails(U + f"scan_status='clean' where id='{doc}'", 'service_role', '', 'violates check constraint')
+        # Inspection alone is not enough.
+        svc(U + f"inspection_status='passed', inspection_engine='pdf-structure-v1' where id='{doc}'")
         for st in ['pending', 'infected', 'failed']:
-            self.fails(f"update public.careers_application_documents set bucket='careers-cv', scan_status='{st}', released_at=now() where id='{doc}'", 'service_role', '', 'violates check constraint')
-        self.fails(f"update public.careers_application_documents set bucket='careers-cv', scan_status='clean' where id='{doc}'", 'service_role', '', 'violates check constraint')
-        self.fails(f"update public.careers_application_documents set scan_status='clean', scanned_at=now() where id='{doc}'", 'service_role', '', 'violates check constraint')  # a release must name its check
-        svc(f"update public.careers_application_documents set scan_status='clean', scan_engine='pdf-structure-v1', scanned_at=now() where id='{doc}'")
-        svc(f"update public.careers_application_documents set bucket='careers-cv', released_at=now() where id='{doc}'")
-        self.fails(f"insert into public.careers_application_documents(application_id,storage_path,original_filename,detected_type,size_bytes,sha256) values('{app}','{path[:-1]}4','big.pdf','pdf',10485761,repeat('d',64))", 'service_role', '', 'violates check constraint')
-        self.fails(f"insert into public.careers_application_documents(application_id,storage_path,original_filename,detected_type,size_bytes,sha256) values('{app}','cv/ana-ficticia.pdf','cv.pdf','pdf',10,repeat('d',64))", 'service_role', '', 'violates check constraint')
-        self.fails(f"insert into public.careers_application_documents(application_id,storage_path,original_filename,detected_type,size_bytes,sha256) values('{app}','{path[:-1]}5','cv.exe','exe',10,repeat('d',64))", 'service_role', '', 'violates check constraint')
-        self.fails(f"insert into public.careers_application_documents(application_id,storage_path,original_filename,detected_type,size_bytes,sha256) values('{app}','{path[:-1]}6','cv.docx','docx',10,repeat('d',64))", 'service_role', '', 'violates check constraint')  # PDF only
-        self.fails(f"update public.careers_application_documents set scan_engine='other' where id='{doc}'", 'service_role', '', 'A scan verdict is final')
-        self.assertEqual(svc(f"select string_agg(event_type, ',' order by created_at, event_type) from public.careers_application_events where application_id='{app}' and event_type like 'document_%'"), 'document_received,document_scan_clean,document_released')
+            extra = ", scan_engine='clamav'" if st == 'infected' else ''
+            self.fails(U + f"bucket='careers-cv', scan_status='{st}'{extra}, released_at=now() where id='{doc}'", 'service_role', '', 'violates check constraint')
+        self.fails(U + f"bucket='careers-cv', released_at=now() where id='{doc}'", 'service_role', '', 'violates check constraint')
+        svc(U + f"scan_status='clean', scan_engine='clamav' where id='{doc}'")
+        svc(U + f"bucket='careers-cv', released_at=now() where id='{doc}'")
+        self.assertEqual(svc(f"select (inspected_at is not null)||'|'||(scanned_at is not null)||'|'||(released_at is not null) from public.careers_application_documents where id='{doc}'"), 'true|true|true')
+        I = f"insert into public.careers_application_documents(application_id,storage_path,original_filename,detected_type,size_bytes,sha256) values('{app}',"
+        self.fails(I + f"'{path[:-1]}4','big.pdf','pdf',10485761,repeat('d',64))", 'service_role', '', 'violates check constraint')
+        self.fails(I + "'cv/ana-ficticia.pdf','cv.pdf','pdf',10,repeat('d',64))", 'service_role', '', 'violates check constraint')
+        self.fails(I + f"'{path[:-1]}5','cv.exe','exe',10,repeat('d',64))", 'service_role', '', 'violates check constraint')
+        self.fails(I + f"'{path[:-1]}6','cv.docx','docx',10,repeat('d',64))", 'service_role', '', 'violates check constraint')  # PDF only
+        self.fails(U + f"scan_engine='other' where id='{doc}'", 'service_role', '', 'A scan verdict is final')
+        self.fails(U + f"inspection_engine='other' where id='{doc}'", 'service_role', '', 'An inspection result is final')
+        self.fails(U + f"released_at=now()-interval '1 day' where id='{doc}'", 'service_role', '', 'A release cannot be altered')
+        self.assertEqual(svc(f"select string_agg(event_type, ',' order by event_type) from public.careers_application_events where application_id='{app}' and event_type like 'document_%'"), 'document_inspection_passed,document_received,document_released,document_scan_clean')
 
     # request limiting ---------------------------------------------------------------------------
     def test_19_request_limit_counts_and_blocks(self):
@@ -279,8 +300,10 @@ class Applications(unittest.TestCase):
         ok('update public.careers_retention_settings set recruitment_months=18', 'authenticated', ADMIN)
         self.assertEqual(svc('select recruitment_months||\'|\'||updated_by from public.careers_retention_settings'), f'18|{ADMIN}')
         ok('update public.careers_retention_settings set recruitment_months=12', 'authenticated', ADMIN)
-        self.fails('insert into public.careers_retention_settings(id) values(true)', 'service_role', '', 'duplicate key')
-        self.fails('delete from public.careers_retention_settings', 'service_role', '', 'append-only')
+        self.fails('insert into public.careers_retention_settings(id) values(true)', 'service_role', '', 'permission denied')
+        self.fails('delete from public.careers_retention_settings', 'service_role', '', 'permission denied')
+        self.fails('insert into public.careers_retention_settings(id) values(true)', 'postgres', '', 'duplicate key')
+        self.fails('delete from public.careers_retention_settings', 'postgres', '', 'append-only')
 
     def test_25_erasure_log(self):
         _, cand = self.application()
@@ -288,7 +311,8 @@ class Applications(unittest.TestCase):
         self.assertEqual(ok('select count(*) from public.careers_erasure_log', 'authenticated', EDITOR), '0')
         self.assertGreaterEqual(int(ok('select count(*) from public.careers_erasure_log', 'authenticated', ADMIN)), 1)
         self.fails(f"insert into public.careers_erasure_log(candidate_id,scope,reason) values('{cand}','full','manual')", 'authenticated', ADMIN, 'permission denied')
-        self.fails('delete from public.careers_erasure_log', 'service_role', '', 'append-only')
+        self.fails('delete from public.careers_erasure_log', 'service_role', '', 'permission denied')
+        self.fails('delete from public.careers_erasure_log', 'postgres', '', 'append-only')
 
     # revision 2: scan rules, download grants, scheduled-process lock, hosted conditions ----------------
     def document(self, app, n):
@@ -297,7 +321,8 @@ class Applications(unittest.TestCase):
 
     def released(self, n):
         app, _ = self.application(); doc = self.document(app, n)
-        svc(f"update public.careers_application_documents set scan_status='clean', scan_engine='pdf-structure-v1', scanned_at=now() where id='{doc}'")
+        svc(f"update public.careers_application_documents set inspection_status='passed', inspection_engine='pdf-structure-v1' where id='{doc}'")
+        svc(f"update public.careers_application_documents set scan_status='clean', scan_engine='clamav' where id='{doc}'")
         svc(f"update public.careers_application_documents set bucket='careers-cv', released_at=now() where id='{doc}'")
         return app, doc
 
@@ -305,13 +330,13 @@ class Applications(unittest.TestCase):
         app, _ = self.application(); doc = self.document(app, 1); upd = "update public.careers_application_documents set "
         svc(upd + f"scan_status='failed', scan_attempts=6 where id='{doc}'")
         # A failed scan can never be turned into a release, by anyone.
-        self.fails(upd + f"scan_status='clean' where id='{doc}'", 'service_role', '', 'A scan verdict is final')
+        self.fails(upd + f"scan_status='clean', scan_engine='clamav' where id='{doc}'", 'service_role', '', 'A scan verdict is final')
         self.fails(upd + f"bucket='careers-cv', released_at=now() where id='{doc}'", 'service_role', '', 'violates check constraint')
         self.fails(upd + f"backed_up_at=now() where id='{doc}'", 'service_role', '', 'violates check constraint')
         svc(upd + f"scan_status='pending' where id='{doc}'")                       # queued again on Admin request
         self.fails(upd + f"scan_attempts=0 where id='{doc}'", 'service_role', '', 'Scan attempts cannot be reset')
         self.fails(upd + f"scan_attempts=13 where id='{doc}'", 'service_role', '', 'violates check constraint')
-        svc(upd + f"scan_status='infected' where id='{doc}'")
+        svc(upd + f"scan_status='infected', scan_engine='clamav' where id='{doc}'")
         for st in ['clean', 'pending', 'failed']:
             self.fails(upd + f"scan_status='{st}' where id='{doc}'", 'service_role', '', 'A scan verdict is final')
         self.fails(upd + f"sha256=repeat('e',64) where id='{doc}'", 'service_role', '', 'Document identity is permanent')
@@ -326,16 +351,22 @@ class Applications(unittest.TestCase):
         app, _ = self.application(); self.document(app, 3)
         self.fails(f"insert into public.careers_application_documents(application_id,storage_path,original_filename,detected_type,size_bytes,sha256) values('{app}','44444444-4444-4444-8444-444444444499/55555555-5555-4555-8555-555555555599','cv2.pdf','pdf',10,repeat('d',64))", 'service_role', '', 'duplicate key')
 
+    def grant(self, d, a, uid, tok, life='60 seconds'):
+        return f"insert into public.careers_download_grants(document_id,application_id,actor_user_id,token_sha256,expires_at) values('{d}','{a}','{uid}',repeat('{tok}',64),now()+interval '{life}') returning id"
+
+    def use(self, g): return f"update public.careers_download_grants set used_at=now() where id='{g}' returning id"
+
     def test_29_download_grants_respect_quarantine_and_are_logged_twice(self):
-        app, _ = self.application(); doc = self.document(app, 4)
-        grant = lambda d, a, uid, tok, life='60 seconds': f"insert into public.careers_download_grants(document_id,application_id,actor_user_id,token_sha256,expires_at) values('{d}','{a}','{uid}',repeat('{tok}',64),now()+interval '{life}') returning id"
-        # Not scanned, failed, clean-but-not-released and infected files can never be granted, even by the service.
+        app, _ = self.application(); doc = self.document(app, 4); grant = self.grant; U = "update public.careers_application_documents set "
+        # Unchecked, failed, half-checked, checked-but-not-released and infected files can never be granted, even by the backend.
         self.fails(grant(doc, app, ADMIN, '1'), 'service_role', '', 'Only a clean, released document')
-        svc(f"update public.careers_application_documents set scan_status='failed' where id='{doc}'")
+        svc(U + f"scan_status='failed' where id='{doc}'")
         self.fails(grant(doc, app, ADMIN, '1'), 'service_role', '', 'Only a clean, released document')
-        svc(f"update public.careers_application_documents set scan_status='pending' where id='{doc}'")
-        svc(f"update public.careers_application_documents set scan_status='clean', scan_engine='pdf-structure-v1' where id='{doc}'")
-        self.fails(grant(doc, app, ADMIN, '1'), 'service_role', '', 'Only a clean, released document')
+        svc(U + f"scan_status='pending' where id='{doc}'")
+        svc(U + f"scan_status='clean', scan_engine='clamav' where id='{doc}'")
+        self.fails(grant(doc, app, ADMIN, '1'), 'service_role', '', 'Only a clean, released document')       # scan only
+        svc(U + f"inspection_status='passed', inspection_engine='pdf-structure-v1' where id='{doc}'")
+        self.fails(grant(doc, app, ADMIN, '1'), 'service_role', '', 'Only a clean, released document')       # both, not released
         app2, doc2 = self.released(5)
         self.fails(grant(doc2, app, EDITOR, '2'), 'service_role', '', 'Only a clean, released document')       # wrong application
         self.fails(grant(doc2, app2, OUTSIDER, '2'), 'service_role', '', 'active Careers staff only')
@@ -345,20 +376,198 @@ class Applications(unittest.TestCase):
         self.fails('select * from public.careers_download_grants', 'anon', '', 'permission denied')
         g = svc(grant(doc2, app2, EDITOR, '2'))
         self.fails('select token_sha256 from public.careers_download_grants', 'authenticated', ADMIN, 'permission denied')
-        self.assertEqual(ok('select count(*) from (select id from public.careers_download_grants) q', 'authenticated', EDITOR), '0')
-        self.assertEqual(ok(f"select count(*) from (select id from public.careers_download_grants where id='{g}') q", 'authenticated', ADMIN), '1')
-        self.fails(f"update public.careers_download_grants set used_at=now() where id='{g}'", 'authenticated', ADMIN, 'permission denied')
-        self.fails(f"update public.careers_download_grants set expires_at=now()+interval '1 day' where id='{g}'", 'service_role', '', 'cannot be altered')
-        ev = lambda: svc(f"select string_agg(event_type||':'||actor_user_id, ',' order by created_at, event_type) from public.careers_application_events where application_id='{app2}' and event_type like 'cv_download_%'")
+        self.assertEqual(ok(f"select count(*) from (select id from public.careers_download_grants where id='{g}') q", 'authenticated', EDITOR), '1')   # own grant
+        self.assertEqual(ok(f"select count(*) from (select id from public.careers_download_grants where id='{g}') q", 'authenticated', ADMIN), '1')    # Admin oversight
+        self.assertEqual(ok('select count(*) from (select id from public.careers_download_grants) q', 'authenticated', OUTSIDER), '0')
+        self.fails(f"update public.careers_download_grants set expires_at=now()+interval '1 day' where id='{g}'", 'service_role', '', 'permission denied')
+        self.fails(f"update public.careers_download_grants set expires_at=now()+interval '1 day' where id='{g}'", 'authenticated', EDITOR, 'permission denied')
+        self.fails(f"update public.careers_download_grants set expires_at=now()+interval '1 day' where id='{g}'", 'postgres', EDITOR, 'cannot be altered')
+        self.fails(f"delete from public.careers_download_grants where id='{g}'", 'service_role', '', 'permission denied')
+        ev = lambda: svc(f"select string_agg(event_type||':'||actor_user_id, ',' order by event_type) from public.careers_application_events where application_id='{app2}' and event_type like 'cv_download_%'")
         self.assertEqual(ev(), f'cv_download_authorized:{EDITOR}')
-        svc(f"update public.careers_download_grants set used_at=now() where id='{g}'")
+        self.assertEqual(ok(self.use(g), 'authenticated', EDITOR), g)
         self.assertEqual(ev(), f'cv_download_authorized:{EDITOR},cv_download_started:{EDITOR}')
-        self.fails(f"update public.careers_download_grants set used_at=now() where id='{g}'", 'service_role', '', 'can be used once')
-        g2 = svc(grant(doc2, app2, ADMIN, '4'))
-        ok(f"alter table public.careers_download_grants disable trigger user; update public.careers_download_grants set expires_at=now()-interval '1 second' where id='{g2}'; alter table public.careers_download_grants enable trigger user;")
-        self.fails(f"update public.careers_download_grants set used_at=now() where id='{g2}'", 'service_role', '', 'has expired')
-        svc(f"update public.careers_application_documents set deleted_at=now() where id='{doc2}'")
+        self.fails(self.use(g), 'authenticated', EDITOR, 'can be used once')
+        svc(U + f"deleted_at=now() where id='{doc2}'")
         self.fails(grant(doc2, app2, ADMIN, '5'), 'service_role', '', 'Only a clean, released document')
+
+    # revision 4: corrections from the independent review -----------------------------------------------
+    def test_33_new_documents_cannot_be_inserted_clean_or_released(self):
+        app, _ = self.application()
+        base = "insert into public.careers_application_documents(application_id,storage_path,original_filename,detected_type,size_bytes,sha256%s) values('" + app + "','66666666-6666-4666-8666-666666666601/77777777-7777-4777-8777-777777777701','cv.pdf','pdf',10,repeat('d',64)%s)"
+        cases = {
+            'clean and released': (",bucket,inspection_status,inspection_engine,inspected_at,scan_status,scan_engine,scanned_at,released_at", ",'careers-cv','passed','x',now(),'clean','x',now(),now()"),
+            'scan clean': (",scan_status,scan_engine,scanned_at", ",'clean','x',now()"),
+            'inspection passed': (",inspection_status,inspection_engine,inspected_at", ",'passed','x',now()"),
+            'infected': (",scan_status,scan_engine,scanned_at", ",'infected','x',now()"),
+            'failed': (",scan_status", ",'failed'"),
+            'attempts': (",scan_attempts", ",3"),
+            'deleted': (",deleted_at", ",now()"),
+            'backed up': (",backed_up_at", ",now()"),
+            'engine preset': (",scan_engine", ",'x'"),
+        }
+        for name, (cols, vals) in cases.items():
+            for role in ('service_role', 'postgres'):
+                with self.subTest(case=name, role=role): self.fails(base % (cols, vals), role, '', 'starts in quarantine with both checks pending')
+        self.assertEqual(svc(f"select count(*) from public.careers_application_documents where application_id='{app}'"), '0')
+
+    def test_34_release_needs_both_checks_in_every_combination(self):
+        U = "update public.careers_application_documents set "; rel = "bucket='careers-cv', released_at=now()"
+        n = 10
+        for insp in ['pending', 'passed', 'rejected']:
+            for scan in ['pending', 'clean', 'infected', 'failed']:
+                with self.subTest(inspection=insp, scan=scan):
+                    app, _ = self.application(); doc = self.document(app, n); n += 1
+                    if insp != 'pending': svc(U + f"inspection_status='{insp}', inspection_engine='pdf-structure-v1' where id='{doc}'")
+                    if scan != 'pending': svc(U + f"scan_status='{scan}'" + (", scan_engine='clamav'" if scan != 'failed' else '') + f" where id='{doc}'")
+                    if insp == 'passed' and scan == 'clean':
+                        svc(U + rel + f" where id='{doc}'")
+                    else:
+                        self.fails(U + rel + f" where id='{doc}'", 'service_role', '', 'violates check constraint')
+                        self.fails(U + rel + f" where id='{doc}'", 'postgres', '', 'violates check constraint')
+        # One update that claims everything at once from a rejected inspection is refused as well.
+        app, _ = self.application(); doc = self.document(app, 30)
+        svc(U + f"inspection_status='rejected', inspection_engine='pdf-structure-v1' where id='{doc}'")
+        self.fails(U + f"inspection_status='passed', scan_status='clean', scan_engine='clamav', {rel} where id='{doc}'", 'service_role', '', 'An inspection result is final')
+        self.fails(U + f"inspected_at=now()-interval '1 day' where id='{doc}'", 'service_role', '', 'An inspection result is final')
+        # A deleted document cannot be released afterwards.
+        app, _ = self.application(); doc = self.document(app, 31)
+        svc(U + f"inspection_status='passed', inspection_engine='pdf-structure-v1', scan_status='clean', scan_engine='clamav', deleted_at=now() where id='{doc}'")
+        self.fails(U + rel + f" where id='{doc}'", 'service_role', '', 'A deleted document cannot be released')
+
+    def test_35_grant_use_is_rechecked_revoked_staff(self):
+        app, doc = self.released(40)
+        g = svc(self.grant(doc, app, LEAVER, 'a'))
+        ok(f"update public.careers_admin_users set active=false where user_id='{LEAVER}'")
+        try:
+            self.assertEqual(ok(self.use(g), 'authenticated', LEAVER), '')                                  # row no longer reachable
+            self.fails(self.use(g), 'postgres', LEAVER, 'usable by active Careers staff only')                # and the rule itself refuses
+            self.assertEqual(svc(f"select used_at is null from public.careers_download_grants where id='{g}'"), 't')
+            self.fails(self.grant(doc, app, LEAVER, 'b'), 'service_role', '', 'active Careers staff only')
+        finally:
+            ok(f"update public.careers_admin_users set active=true where user_id='{LEAVER}'")
+
+    def test_36_grant_use_is_rechecked_deleted_document(self):
+        app, doc = self.released(41)
+        g = svc(self.grant(doc, app, EDITOR, 'c'))
+        svc(f"update public.careers_application_documents set deleted_at=now() where id='{doc}'")
+        self.fails(self.use(g), 'authenticated', EDITOR, 'Only a clean, released document')
+        self.assertEqual(svc(f"select used_at is null from public.careers_download_grants where id='{g}'"), 't')
+
+    def test_37_grant_use_requires_the_same_signed_in_staff_member(self):
+        app, doc = self.released(42)
+        g = svc(self.grant(doc, app, EDITOR, 'd'))
+        self.assertEqual(ok(self.use(g), 'authenticated', ADMIN), '')            # another staff member, even Admin: nothing happens
+        self.assertEqual(ok(self.use(g), 'authenticated', OUTSIDER), '')
+        self.fails(self.use(g), 'anon', '', 'permission denied')
+        self.fails(self.use(g), 'service_role', '', 'permission denied')         # the backend cannot use a grant on anyone's behalf
+        self.fails(self.use(g), 'service_role', EDITOR, 'permission denied')
+        self.fails(self.use(g), 'postgres', ADMIN, 'only by the staff member it was issued to')
+        self.fails(self.use(g), 'postgres', '', 'only by the staff member it was issued to')
+        self.assertEqual(svc(f"select used_at is null from public.careers_download_grants where id='{g}'"), 't')
+        self.assertEqual(svc(f"select count(*) from public.careers_application_events where application_id='{app}' and event_type='cv_download_started'"), '0')
+        self.assertEqual(ok(self.use(g), 'authenticated', EDITOR), g)
+
+    def test_38_expired_grant_is_rejected(self):
+        app, doc = self.released(43)
+        g = svc(self.grant(doc, app, ADMIN, 'e'))
+        ok(f"alter table public.careers_download_grants disable trigger user; update public.careers_download_grants set expires_at=now()-interval '1 second' where id='{g}'; alter table public.careers_download_grants enable trigger user;")
+        self.fails(self.use(g), 'authenticated', ADMIN, 'has expired')
+        self.assertEqual(svc(f"select used_at is null from public.careers_download_grants where id='{g}'"), 't')
+
+    def test_39_concurrent_grant_use_succeeds_exactly_once(self):
+        app, doc = self.released(44)
+        g = svc(self.grant(doc, app, EDITOR, 'f'))
+        with ThreadPoolExecutor(20) as ex: res = list(ex.map(lambda _: sql(self.use(g), 'authenticated', EDITOR), range(20)))
+        won = [r for r in res if r.returncode == 0 and r.stdout.strip() == g]
+        self.assertEqual(len(won), 1)
+        for r in res:
+            if r not in won: self.assertIn('can be used once', r.stderr)
+        self.assertEqual(svc(f"select count(*) from public.careers_application_events where application_id='{app}' and event_type='cv_download_started'"), '1')
+
+    def test_40_backend_has_only_the_privileges_it_needs(self):
+        expected = {
+            'careers_privacy_notices': 'SELECT', 'careers_retention_settings': 'SELECT', 'careers_data_requests': 'SELECT', 'careers_application_events': 'SELECT',
+            'careers_candidates': 'INSERT,SELECT,UPDATE', 'careers_applications': 'INSERT,SELECT,UPDATE', 'careers_application_documents': 'INSERT,SELECT,UPDATE',
+            'careers_email_outbox': 'INSERT,SELECT,UPDATE', 'careers_consents': 'INSERT,SELECT', 'careers_erasure_log': 'INSERT,SELECT', 'careers_download_grants': 'INSERT,SELECT',
+            'careers_application_notes': 'SELECT', 'careers_apply_limits': 'DELETE,INSERT,SELECT,UPDATE', 'careers_upload_intents': 'DELETE,INSERT,SELECT,UPDATE',
+            'careers_job_runs': 'DELETE,INSERT,SELECT,UPDATE'}
+        self.assertEqual(sorted(expected), sorted(NEW_TABLES))
+        for t, privs in expected.items():
+            with self.subTest(t=t):
+                self.assertEqual(ok(f"select coalesce(string_agg(privilege_type, ',' order by privilege_type),'') from information_schema.role_table_grants where table_schema='public' and table_name='{t}' and grantee='service_role'"), privs)
+                self.fails(f'truncate public.{t}', 'service_role', '', 'permission denied')
+                self.fails(f'truncate public.{t} cascade', 'service_role', '', 'permission denied')
+                for role, uid in [('authenticated', ADMIN), ('anon', '')]:
+                    self.fails(f'truncate public.{t}', role, uid, 'permission denied')
+        self.assertEqual(ok("select string_agg(table_name||'.'||column_name||':'||privilege_type, ',' order by 1) from information_schema.column_privileges where table_schema='public' and grantee='service_role' and table_name='careers_application_notes' and privilege_type<>'SELECT'"), 'careers_application_notes.body:UPDATE')
+        # Append-only tables refuse TRUNCATE even from the table owner.
+        for t in ['careers_application_events', 'careers_consents', 'careers_privacy_notices', 'careers_erasure_log', 'careers_application_notes']:
+            with self.subTest(owner_truncate=t): self.fails(f'truncate public.{t} cascade', 'postgres', '', 'append-only')
+        # Direct manipulation of the activity history by the backend.
+        app, _ = self.application()
+        self.fails(f"insert into public.careers_application_events(application_id,event_type) values('{app}','forged')", 'service_role', '', 'permission denied')
+        self.fails("update public.careers_application_events set detail='{}'", 'service_role', '', 'permission denied')
+        self.fails('delete from public.careers_application_events', 'service_role', '', 'permission denied')
+        self.fails(f"delete from public.careers_applications where id='{app}'", 'service_role', '', 'permission denied')
+        self.fails('delete from public.careers_candidates', 'service_role', '', 'permission denied')
+        self.fails('delete from public.careers_application_documents', 'service_role', '', 'permission denied')
+        self.fails("update public.careers_data_requests set status='completed'", 'service_role', '', 'permission denied')
+        self.fails('update public.careers_retention_settings set recruitment_months=1', 'service_role', '', 'permission denied')
+        self.fails('delete from public.careers_erasure_log', 'service_role', '', 'permission denied')
+        self.fails("update public.careers_erasure_log set reason='manual'", 'service_role', '', 'permission denied')
+
+    def test_41_every_significant_change_in_one_update_is_recorded(self):
+        existing = self.candidate('multi@example.invalid')
+        app = svc(f"insert into public.careers_applications(job_id,matched_candidate_id,match_status,submitted_first_name,submitted_email) values('{self.job['open-role']}','{existing}','suggested','Ana','multi@example.invalid') returning id")
+        events = lambda where: svc(f"select string_agg(event_type, ',' order by event_type) from public.careers_application_events where {where}")
+        # Admin confirms the match and changes the status in one update.
+        ok(f"update public.careers_applications set candidate_id='{existing}', match_status='confirmed', status='in_review' where id='{app}'", 'authenticated', ADMIN)
+        self.assertEqual(events(f"application_id='{app}' and event_type<>'submitted'"), 'match_confirmed,status_changed')
+        # Backend withdraws and anonymizes in one update.
+        svc(f"update public.careers_applications set status='withdrawn', anonymized_at=now(), submitted_first_name=null, submitted_email=null where id='{app}'")
+        self.assertEqual(events(f"application_id='{app}' and event_type<>'submitted'"), 'anonymized,match_confirmed,status_changed,status_changed')
+        # Document: both results, release and deletion in as few updates as the rules allow.
+        app2, _ = self.application(); doc = self.document(app2, 50); U = "update public.careers_application_documents set "
+        svc(U + f"inspection_status='passed', inspection_engine='pdf-structure-v1', scan_status='clean', scan_engine='clamav', bucket='careers-cv', released_at=now() where id='{doc}'")
+        self.assertEqual(events(f"application_id='{app2}' and event_type like 'document_%'"), 'document_inspection_passed,document_received,document_released,document_scan_clean')
+        app3, _ = self.application(); doc3 = self.document(app3, 51)
+        svc(U + f"inspection_status='rejected', inspection_engine='pdf-structure-v1', deleted_at=now() where id='{doc3}'")
+        self.assertEqual(events(f"application_id='{app3}' and event_type like 'document_%'"), 'document_deleted,document_inspection_rejected,document_received')
+        self.assertEqual(svc(f"select detail->>'engine' from public.careers_application_events where application_id='{app3}' and event_type='document_inspection_rejected'"), 'pdf-structure-v1')
+        # Candidate: anonymized, merged and edited in one update.
+        cand = self.candidate('gone@example.invalid'); target = self.candidate('target@example.invalid')
+        svc(f"update public.careers_candidates set anonymized_at=now(), merged_into='{target}', first_name=null, last_name=null, email=null, phone=null where id='{cand}'")
+        self.assertEqual(events(f"candidate_id='{cand}' and event_type<>'candidate_created'"), 'candidate_anonymized,candidate_merged,candidate_updated')
+        text = svc(f"select string_agg(detail::text, ' ') from public.careers_application_events where candidate_id='{cand}' or application_id in ('{app}','{app2}','{app3}')").lower()
+        for personal in ['example.invalid', 'ana', 'ficticia', '0000-0000']:
+            self.assertNotIn(personal, text)
+
+    def test_42_note_redaction_only_inside_a_recorded_erasure(self):
+        app, cand = self.application()
+        note = ok(f"insert into public.careers_application_notes(application_id,body) values('{app}','Fictional private remark about Ana') returning id", 'authenticated', EDITOR)
+        red = lambda body='[redacted]': f"update public.careers_application_notes set body='{body}' where id='{note}'"
+        self.fails(red(), 'service_role', '', 'append-only')                                  # no erasure in progress
+        self.fails(red('rewritten by the backend'), 'service_role', '', 'append-only')
+        svc(f"update public.careers_applications set anonymized_at=now(), submitted_first_name=null, submitted_last_name=null, submitted_email=null where id='{app}'")
+        self.fails(red(), 'service_role', '', 'append-only')                                  # anonymized, but no ledger entry
+        svc(f"insert into public.careers_erasure_log(application_id,scope,reason) values('{app}','documents_deleted','retention')")
+        self.fails(red(), 'service_role', '', 'append-only')                                  # ledger entry of the wrong scope
+        svc(f"insert into public.careers_erasure_log(application_id,scope,reason) values('{app}','full','data_request')")
+        self.fails(red('rewritten by the backend'), 'service_role', '', 'append-only')        # only the fixed marker
+        self.fails(red(''), 'service_role', '', 'append-only')
+        for uid in (ADMIN, EDITOR): self.fails(red(), 'authenticated', uid, 'permission denied')
+        self.fails(red(), 'postgres', '', 'append-only')                                      # not even the table owner
+        self.fails(f"update public.careers_application_notes set body='[redacted]', author_user_id='{ADMIN}' where id='{note}'", 'service_role', '', 'permission denied')
+        svc(red())
+        self.assertEqual(svc(f"select body||'|'||author_user_id from public.careers_application_notes where id='{note}'"), f'[redacted]|{EDITOR}')
+        self.fails(red(), 'service_role', '', 'append-only')                                  # already redacted
+        self.assertEqual(svc(f"select string_agg(event_type, ',' order by event_type) from public.careers_application_events where application_id='{app}' and event_type like 'note_%'"), 'note_added,note_redacted')
+        self.assertNotIn('remark', svc(f"select string_agg(detail::text, ' ') from public.careers_application_events where application_id='{app}'").lower())
+        # A note on another, non-erased application stays untouchable.
+        app2, _ = self.application()
+        other = ok(f"insert into public.careers_application_notes(application_id,body) values('{app2}','Another fictional note') returning id", 'authenticated', ADMIN)
+        self.fails(f"update public.careers_application_notes set body='[redacted]' where id='{other}'", 'service_role', '', 'append-only')
 
     def test_30_scheduled_process_lock_is_single_instance_and_recovers(self):
         start = lambda job='email_retry': svc(f"select public.careers_job_start('{job}','5 minutes')")

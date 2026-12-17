@@ -9,6 +9,9 @@
 --        careers_cron_secret         random value; each function refuses scheduled calls without it
 --   3. Supabase upgraded as decided for launch.
 --
+-- REQUIRED BEFORE APPROVAL (review of 17 Dec 2026): a lock can expire while its worker still runs. This migration must add
+-- a lock-ownership check, and the functions must use bounded execution, per-item leases and idempotent steps, as listed
+-- in docs/careers/applications-acceptance-requirements.md, section B. Not yet drafted.
 -- Every scheduled function starts by calling careers_job_start(); if another run of the same process is active it exits
 -- at once, so overlapping or repeated triggers are harmless. Times are UTC.
 BEGIN;
