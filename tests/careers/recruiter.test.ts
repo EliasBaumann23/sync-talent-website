@@ -100,3 +100,13 @@ describe('approved candidate-page refinements', () => {
     expect(copy.es.thanksHeading).toBe('Gracias por tu postulación.');
   });
 });
+
+import { isPreviewHost } from '@/lib/dev-preview';
+describe('fictional preview pages open on preview addresses only', () => {
+  it('accepts the development server and Lovable preview addresses', () => {
+    for (const host of ['localhost', 'id-preview--576827f6-0a63-4b47-882f-1a6db1d213fc.lovable.app', 'id-preview-6--576827f6-0a63-4b47-882f-1a6db1d213fc.lovable.app', 'preview--mexico-talent-guide.lovable.app', '576827f6-0a63-4b47-882f-1a6db1d213fc.lovableproject.com']) expect(isPreviewHost(host)).toBe(true);
+  });
+  it('refuses published and custom addresses', () => {
+    for (const host of ['mexico-talent-guide.lovable.app', 'sync-talent.io', 'www.sync-talent.io', 'sync-talent.netlify.app', 'id-preview--x.lovable.app.evil.example', 'project--576827f6-0a63-4b47-882f-1a6db1d213fc.lovable.app']) expect(isPreviewHost(host)).toBe(false);
+  });
+});

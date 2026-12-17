@@ -138,3 +138,5 @@ Limitations and dependencies for later packages:
 - **L7 Signed-in acceptance** on the hosted portal (tests 6, 7, 8, 29, 33) needs a staff session: Elias's own, or separately authorized temporary accounts.
 
 Carried forward unchanged: sections A–F, tests 06, 20, 30, 39, B17, security advisor findings, External vacancy publication browser workflow, screen-reader testing, analytics protection.
+
+Addendum, 17 Dec 2026 (preview access). The Lovable preview is a built copy of the site (`vite build --mode development`), not the development server, so `/dev/recruiter-preview` and `/dev/application-preview` answered "not found" there. Both now open when the build is a development-server or preview-mode build **and** the address is a local or Lovable preview address (`src/lib/dev-preview.ts`). Checked by building both ways: the production build (`vite build`) contains no fixture text and its `/dev/*` routes throw "not found" unconditionally; the preview-mode build contains the previews behind the address check. Test 37 stays PARTIAL until the response is seen on a published address.
