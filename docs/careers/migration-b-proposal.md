@@ -89,7 +89,7 @@ Carried forward unchanged: every item in `applications-acceptance-requirements.m
 
 ## 4. Acceptance test matrix
 
-Run so far: **only in the isolated, hosted-like local database** (PostgreSQL 17.12, non-superuser owner, hosted default privileges), as one rolled-back transaction, with fictional data. Result: 78 groups — 73 passed, 4 partial (06, 20, 30, B17), 1 not executed (39), 0 failed. The 20 Migration B groups contain 164 individual checks.
+Run so far: **only in the isolated, hosted-like local database** (PostgreSQL 17.12, non-superuser owner, hosted default privileges), as one rolled-back transaction, with fictional data. Result: 77 groups — 72 passed, 4 partial (06, 20, 30, B17), 1 not executed (39), 0 failed (corrected 17 Dec 2026: an earlier revision of this line said 78/73 by counting the replaced Migration A check X4 as well as its replacement B20; 20 Migration B + 42 Migration A + 12 earlier Careers + 3 environment checks = 77). The 20 Migration B groups contain 164 individual checks.
 
 | Your requirement | Tests | Local result |
 | --- | --- | --- |

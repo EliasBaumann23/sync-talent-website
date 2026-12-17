@@ -27,7 +27,7 @@ $f$;
 CREATE FUNCTION pg_temp.fp() RETURNS text LANGUAGE sql AS $f$ SELECT md5(string_agg(x, E'\n' ORDER BY x COLLATE "C"))||' ('||count(*)||' lines)' FROM pg_temp.fpl() AS x $f$;
 CREATE TEMP TABLE fp_pre ON COMMIT DROP AS SELECT x FROM pg_temp.fpl() AS x;
 INSERT INTO ids VALUES ('fp0', pg_temp.fp()), ('fpre', '31ee9763f50ef95cc8e39f4b793cd317 (586 lines)'), ('sp', current_setting('search_path')),
- ('A','REPLACE-WITH-TEMPORARY-ADMIN-ID'), ('E','REPLACE-WITH-TEMPORARY-EDITOR-ID'), ('O','REPLACE-WITH-TEMPORARY-OUTSIDER-ID'), ('L','REPLACE-WITH-TEMPORARY-LEAVER-ID');
+ ('A','07dd02df-baf5-4332-9258-ea45f126a9a6'), ('E','8e08e821-41a2-42b4-9050-6d9aeb295625'), ('O','6bdf6b1a-7cb0-4ca7-97ef-b8002560bb8b'), ('L','1ca58a59-69d7-4b5c-83ce-61d42c979d2f');
 -- Refuse to start on an unexpected state (nothing has been written yet).
 DO $$ BEGIN
  IF (SELECT count(*) FROM auth.users u JOIN ids i ON i.v = u.id::text WHERE i.k IN ('A','E','O','L')) <> 4 THEN RAISE EXCEPTION 'REHEARSAL_NOT_STARTED the four temporary identities do not exist'; END IF;

@@ -1,0 +1,6 @@
+Temporary Auth accounts for the Migration B hosted rehearsal. Created 17 Dec 2026 20:03 UTC, sign-in blocked (banned until 17 Dec 2027),
+no email sent, no Careers role. DELETE ALL FOUR after the rehearsal, whatever its outcome, then replace this file with a deletion record.
+admin     07dd02df-baf5-4332-9258-ea45f126a9a6  rehearsal-b-admin@example.invalid
+editor    8e08e821-41a2-42b4-9050-6d9aeb295625  rehearsal-b-editor@example.invalid
+outsider  6bdf6b1a-7cb0-4ca7-97ef-b8002560bb8b  rehearsal-b-outsider@example.invalid
+leaver    1ca58a59-69d7-4b5c-83ce-61d42c979d2f  rehearsal-b-leaver@example.invalid
