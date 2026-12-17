@@ -41,3 +41,16 @@ The run register in Migration A prevents two runs from starting together, but a 
 | A restored backup never brings erased people back | 8 | Erasure ledger copy applied before a restored system is opened; recovery drill |
 
 None of these blocks Migration A: each is added by a later migration or function and tested in its own phase.
+
+## D. Outstanding test limitations from the hosted rehearsal of Migration A revision 4 (17 Dec 2026)
+
+The hosted rollback rehearsal ran as one transaction in one database session. Four checks cannot be made that way. Each passed in the isolated hosted-like database (same PostgreSQL version, 17.12) but has **not** been executed on the hosted database. Each stays open until closed on hosted with fictional data, at the latest in phase 10 (acceptance testing), and before the launch gate.
+
+| Test | Hosted result | Part not executed on hosted | Why | Covered so far by | How and when it is closed |
+| --- | --- | --- | --- | --- | --- |
+| 06 | Partial pass | An application to an active vacancy whose expiry date has passed is refused | Such a vacancy only arises as time passes; inside one transaction it would need the existing `careers_jobs` triggers switched off, which was deliberately not done | Closed and on-hold vacancies refused on hosted; expired case passed in the isolated database | After the permanent migration: one labelled fictional vacancy with an expiry a few seconds ahead, application attempted after it lapses, record removed afterwards. Needs approval because it writes a temporary vacancy |
+| 20 | Partial pass | 16 simultaneous sessions hitting one request limit never exceed it | A rolled-back transaction is a single session | 40 sequential hits allowed exactly 25 on hosted; parallel case passed in the isolated database | After the permanent migration, parallel calls from separate connections with a fictional limit key; rows purged afterwards. Repeated through the real function in phase 5 |
+| 30 | Partial pass | 20 simultaneous starts of one scheduled job produce exactly one run | Same | Sequential second start refused and expired lock taken over on hosted; parallel case passed in the isolated database | After the permanent migration with a fictional run, or at the latest with Migration C (phase 8), together with the lock-ownership test in section B |
+| 39 | Not executed | 20 simultaneous uses of one download grant: exactly one succeeds | Same, and uncommitted rows are invisible to other sessions | Single-session reuse refused on hosted (test 29); parallel case passed in the isolated database | Phase 6, through the real download function with two staff sessions and a fictional PDF; a database-level parallel check is possible earlier with fictional rows |
+
+None of the four concerns a rule that behaved differently on hosted in any executed part. The remaining risk is that row locking under real concurrency differs from the isolated database, which is unlikely on the same PostgreSQL version but unproven. No real candidate data is permitted before these are closed (launch gate).

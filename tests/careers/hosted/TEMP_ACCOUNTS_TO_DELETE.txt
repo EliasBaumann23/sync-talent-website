@@ -1,4 +1,1 @@
-admin 200 6e1ae108-2980-44f1-a777-bddd8918cf6f
-editor 200 33f944e5-6929-4574-94fe-cd1d1b7a928d
-outsider 200 a9d050d6-a4e5-4a72-a189-c0ea300fb7fb
-leaver 200 04b1f76f-be03-427f-8d78-8f572617e473
+All four temporary rehearsal accounts were deleted on 17 Dec 2026 (verified: one Auth account remains, the administrator).
