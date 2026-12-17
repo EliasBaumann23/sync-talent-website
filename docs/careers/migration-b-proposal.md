@@ -167,3 +167,38 @@ Any difference: stop and report; no corrective migration without your approval.
 | Rehearsal | USD 0: four temporary accounts on the existing project, deleted afterwards |
 
 No paid dependency, upgrade, billing activation or infrastructure. The cost register is unchanged.
+
+## 10. Hosted rollback rehearsal — actual results (17 Dec 2026)
+
+Run by Elias in the Supabase SQL Editor with `migration-b-hosted-rehearsal.sql` (SHA-256 `f9af22e9…7f73`); result reported by him, not observed by the agent.
+
+| Item | Hosted result |
+| --- | --- |
+| Test groups | 77: 72 passed, 4 partial (06, 20, 30, B17), 1 not executed (39), 0 failed — identical to the practice run |
+| Termination | Intentional `P0001 REHEARSAL_RESULT`, then rollback |
+| Fingerprint before Migration B | `31ee9763f50ef95cc8e39f4b793cd317 (586 lines)` |
+| Fingerprint immediately after Migration B | `797c01db22ed77be5be29cf5815090b2 (590 lines)` — **the definitive reference for the permanent installation** |
+
+Read-only verification afterwards (`migration-b-postcheck.sql`, unchanged, run by the agent):
+
+| Check | Expected | Actual |
+| --- | --- | --- |
+| `fingerprint` | `31ee9763f50ef95cc8e39f4b793cd317 (586 lines)` | identical |
+| `search_path` | `"$user", public` | identical |
+| `method_column`, `switch_function`, `new_constraints` | 0, 0, 0 | 0, 0, 0 |
+| `replaced_functions` | the three original checksums | identical (`8780476e…`, `d21fa66a…`, `06bfe360…`) |
+| `rehearsal_vacancies`, `rehearsal_clients`, `rehearsal_notices` | 0, 0, 0 | 0, 0, 0 |
+| `record_counts` | `1,2,0,1,1,0,0,0` | identical |
+| `vacancy_records` | value taken before | `d298c7094a4ea8024297754a52a64c36` — no checksum was recorded before the rehearsal (discrepancy in the preparation, see below) |
+| `careers_staff` | `admin:true:e.baumann@sync-talent.io` | identical |
+| `careers_roles` | the four `sync_careers_*` roles | identical |
+| `leftover_locks`, `prepared_transactions`, `scheduler_extensions`, `storage_buckets` | 0, 0, 0, 0 | 0, 0, 0, 0 |
+| `auth_accounts`, `temporary_accounts` | 1, 0 after deletion | 5, 4 before deletion; 1, 0 after |
+
+Discrepancy: the vacancy record checksum was not captured before the rehearsal, so it cannot be compared as a checksum. Substitute evidence: the single vacancy is still a draft, its `updated_at` and the newest history event are both 17 Dec 2026 03:41:43 UTC (hours before the rehearsal), and the counts are unchanged. `d298c7094a4ea8024297754a52a64c36` is now the recorded baseline for the permanent run.
+
+Cleanup: the four `rehearsal-b-*@example.invalid` accounts were each confirmed by address and deleted through the Auth administration interface (four successes). One account remains: `e.baumann@sync-talent.io`.
+
+Public access with the publishable key: vacancy feed HTTP 200 (empty list, as before); seven private tables refused (401); the switch function does not exist (404). The public Careers page loads.
+
+Additional expenditure: USD 0. Permanent Migration B and the editor adjustment are not started and wait for explicit authorization.

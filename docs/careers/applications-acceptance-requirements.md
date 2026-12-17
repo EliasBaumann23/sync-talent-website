@@ -68,3 +68,5 @@ Sections A to D remain open and unchanged. Migration B adds:
 | Tests B16 to B19 are repeated on hosted with the real switch-on migration before any real candidate data | Launch gate | Hosted rehearsal of that migration |
 | An application to an expired native vacancy is refused on hosted (B17, with test 06) | Before the launch gate | As for test 06, section D |
 
+
+Hosted rehearsal of Migration B, 17 Dec 2026: 77 groups, 72 passed, 4 partial (06, 20, 30, B17), 1 not executed (39), 0 failed; rolled back and verified (see `migration-b-proposal.md`, section 10). Every requirement in sections A to E stays open and is carried forward unchanged; the limitations 06, 20, 30, 39 and B17 must be closed before any real candidate data.
