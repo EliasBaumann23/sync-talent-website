@@ -23,3 +23,8 @@
 - [x] Finish role-aware status actions, audit history, public error states and 15-second live refresh.
 - [x] Public browser acceptance passed (empty, error/retry, filters, detail, JobPosting, publish/edit/pause/reactivate/close without reload, 1440/390/320).
 - [x] Administrator activation instructions, preview links and readiness report written; nothing deployed.
+
+## Native candidate applications
+
+- [x] Functional and technical proposal written: docs/careers/candidate-applications-proposal.md. Nothing migrated, configured or deployed.
+- [ ] Awaiting Elias's explicit approval of the proposal and its open decisions (section 13) before any migration, bucket, function or setting change.
