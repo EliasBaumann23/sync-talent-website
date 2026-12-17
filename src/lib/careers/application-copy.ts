@@ -31,7 +31,7 @@ const en = {
   comments: 'Additional comments (optional)',
   commentsPlaceholder: 'Anything else you would like us to know.',
   privacy: 'Privacy and consent',
-  confidentiality: 'Your information is treated confidentially and is reviewed only by the SYNC TALENT recruitment team.',
+  confidentiality: 'Your personal information is treated confidentially and processed in accordance with our Privacy Notice.',
   readNotice: 'Read Privacy Notice',
   consentRecruitment: 'I have read the Privacy Notice and consent to the processing of my personal information for the purposes of this recruitment process.',
   consentFuture: 'I voluntarily consent to SYNC TALENT retaining my professional profile and contacting me regarding future career opportunities.',
@@ -100,7 +100,7 @@ const es: Copy = {
   comments: 'Comentarios adicionales (opcional)',
   commentsPlaceholder: 'Cualquier otra información que quieras compartir con nosotros.',
   privacy: 'Privacidad y consentimiento',
-  confidentiality: 'Tu información se trata de forma confidencial y solo es revisada por el equipo de reclutamiento de SYNC TALENT.',
+  confidentiality: 'Tu información personal se trata de forma confidencial y se procesa de conformidad con nuestro Aviso de Privacidad.',
   readNotice: 'Consultar Aviso de Privacidad',
   consentRecruitment: 'He leído el Aviso de Privacidad y autorizo el tratamiento de mis datos personales para las finalidades de este proceso de reclutamiento.',
   consentFuture: 'Autorizo voluntariamente a SYNC TALENT a conservar mi perfil profesional y contactarme respecto a futuras oportunidades laborales.',
@@ -138,3 +138,14 @@ const es: Copy = {
 };
 
 export const copy: Record<Lang, Copy> = { en, es };
+
+// Structured vacancy details (work model, employment type) shown in the selected language.
+// Titles, descriptions and place names are never translated.
+const vacancyTermsEs: Record<string, string> = {
+  'On-site': 'Presencial', Remote: 'Remoto', Hybrid: 'Híbrido',
+  'Full-time': 'Tiempo completo', 'Part-time': 'Tiempo parcial', Contract: 'Por contrato', Temporary: 'Temporal', Internship: 'Prácticas profesionales',
+};
+export function vacancyTerm(lang: 'en' | 'es', value: string | null | undefined): string | null {
+  if (!value) return null;
+  return lang === 'es' ? vacancyTermsEs[value] ?? value : value;
+}

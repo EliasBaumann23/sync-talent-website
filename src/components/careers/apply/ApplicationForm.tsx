@@ -17,14 +17,13 @@ function message(t: Copy, field: FieldKey, code: ErrorCode): string {
   return t.errors[code].replace('{n}', field === 'cv' || field === 'consent' ? '' : String(limits[field]));
 }
 
+// Shown inside an ApplyShell with `confirmed`, whose main heading carries the thank-you line and receives focus.
 export function ApplicationConfirmation({ lang, reference }: { lang: Lang; reference: string | null }) {
   const t = copy[lang];
-  const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => heading.current?.focus(), []);
+  useEffect(() => document.getElementById('apply-heading')?.focus(), []);
   return (
-    <section className="py-10" role="status" data-testid="apply-confirmation">
-      <h2 ref={heading} tabIndex={-1} className="text-2xl focus:outline-none md:text-3xl">{t.thanksHeading}</h2>
-      <p className="mt-5 text-navy">{t.thanksBody1}</p>
+    <section className="py-10" role="status" aria-labelledby="apply-heading" data-testid="apply-confirmation">
+      <p className="text-navy">{t.thanksBody1}</p>
       <p className="mt-4 text-ink-muted">{t.thanksBody2}</p>
       {reference && (
         <p className="mt-8 border-l-2 border-turquoise pl-4 text-sm">
@@ -40,8 +39,10 @@ export function ApplicationConfirmation({ lang, reference }: { lang: Lang; refer
 }
 
 // The form keeps every value in component memory only. It sends nothing itself: the caller supplies `submit`.
-export function ApplicationForm({ slug, lang, submit, privacyNoticeVersion = null, additionalConsents = [] }: {
+export function ApplicationForm({ slug, lang, submit, onDone, privacyNoticeVersion = null, additionalConsents = [] }: {
   slug: string;
+  /** Called once the submission is confirmed, so the page can show the thank-you line as its main heading. */
+  onDone?: () => void;
   lang: Lang;
   submit: SubmitApplication;
   privacyNoticeVersion?: string | null;
@@ -83,6 +84,7 @@ export function ApplicationForm({ slug, lang, submit, privacyNoticeVersion = nul
         setValues(emptyValues);
         setCv(null);
         setPhase({ kind: 'done', reference: result.reference });
+        onDone?.();
       } else setPhase({ kind: 'failed', reason: result.reason });
     } catch {
       setPhase({ kind: 'failed', reason: 'temporary' });

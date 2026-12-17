@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import { Button } from '@/components/ui/button';
 import type { Lang } from '@/lib/careers/application';
-import { copy } from '@/lib/careers/application-copy';
+import { copy, vacancyTerm } from '@/lib/careers/application-copy';
 
 export interface ApplyVacancy {
   slug: string;
@@ -33,9 +33,11 @@ export function LanguageSwitch({ lang, onChange }: { lang: Lang; onChange: (lang
 }
 
 // Page frame shared by the form and every unavailable state. The vacancy title is shown as published, never translated.
-export function ApplyShell({ lang, onLangChange, vacancy, children }: { lang: Lang; onLangChange: (lang: Lang) => void; vacancy?: ApplyVacancy; children: ReactNode }) {
+// After a successful submission (`confirmed`) the thank-you line is the page's main heading.
+export function ApplyShell({ lang, onLangChange, vacancy, confirmed = false, children }: { lang: Lang; onLangChange: (lang: Lang) => void; vacancy?: ApplyVacancy; confirmed?: boolean; children: ReactNode }) {
   const t = copy[lang];
-  const facts = vacancy ? [vacancy.location_display, vacancy.work_model, vacancy.employment_type].filter(Boolean) : [];
+  const location = vacancy?.location_display ?? null;
+  const terms = vacancy ? [vacancyTerm(lang, vacancy.work_model), vacancyTerm(lang, vacancy.employment_type)].filter(Boolean) : [];
   return (
     <div lang={lang} className="container-x py-12 md:py-16">
       <div className="mx-auto max-w-3xl">
@@ -49,15 +51,17 @@ export function ApplyShell({ lang, onLangChange, vacancy, children }: { lang: La
         </div>
         <header className="mt-10 border-b border-hairline pb-8">
           <p className="eyebrow">{t.careers}</p>
-          <h1 className="mt-4 text-3xl md:text-4xl">{t.heading}</h1>
+          <h1 id="apply-heading" tabIndex={-1} className="mt-4 text-3xl focus:outline-none md:text-4xl">{confirmed ? t.thanksHeading : t.heading}</h1>
           {vacancy && (
             <>
               <p className="mt-5 break-words text-xl text-navy md:text-2xl" lang="">
                 {vacancy.title}
               </p>
-              {facts.length > 0 && (
-                <p className="mt-2 text-sm text-ink-muted" lang="">
-                  {facts.join(' · ')}
+              {(location || terms.length > 0) && (
+                <p className="mt-2 text-sm text-ink-muted">
+                  {location && <span lang="">{location}</span>}
+                  {location && terms.length > 0 ? ' · ' : ''}
+                  {terms.join(' · ')}
                 </p>
               )}
             </>

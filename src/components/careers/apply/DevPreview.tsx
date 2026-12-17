@@ -8,7 +8,7 @@ import { PrivacyNotice } from './PrivacyNotice';
 
 const fixtures: Record<string, ApplyVacancy & { summary: string }> = {
   english: { slug: 'fictional-plant-director', title: 'Plant Director (Fictional Test Vacancy)', location_display: 'Testville, Mexico', work_model: 'On-site', employment_type: 'Full-time', summary: 'The plant director will lead operations for our client and is responsible for the site.' },
-  spanish: { slug: 'gerente-ficticio', title: 'Gerente de Planta (Vacante Ficticia de Prueba)', location_display: 'Ciudad de Prueba, México', work_model: 'Presencial', employment_type: 'Tiempo completo', summary: 'El gerente de planta dirige las operaciones de la empresa y es responsable de los resultados.' },
+  spanish: { slug: 'gerente-ficticio', title: 'Gerente de Planta (Vacante Ficticia de Prueba)', location_display: 'Ciudad de Prueba, México', work_model: 'Hybrid', employment_type: 'Part-time', summary: 'El gerente de planta dirige las operaciones de la empresa y es responsable de los resultados.' },
   neutral: { slug: 'fictional-neutral', title: 'Controller', location_display: 'Testville', work_model: null, employment_type: null, summary: '' },
 };
 const views = ['form', 'closed', 'disabled', 'external', 'confirmation', 'privacy'] as const;
@@ -17,6 +17,7 @@ const outcomes = ['success', 'failure', 'slow'] as const;
 export default function DevPreview() {
   const [fixture, setFixture] = useState('english');
   const [view, setView] = useState<(typeof views)[number]>('form');
+  const [done, setDone] = useState(false);
   const [outcome, setOutcome] = useState<(typeof outcomes)[number]>('success');
   const vacancy = fixtures[fixture] ?? fixtures['english']!;
   const [lang, setLang] = useState<Lang>(() => initialLanguage([vacancy.title, vacancy.summary], browserLanguages()));
@@ -24,6 +25,7 @@ export default function DevPreview() {
     const next = fixtures[name];
     if (!next) return;
     setFixture(name);
+    setDone(false);
     setLang(initialLanguage([next.title, next.summary], browserLanguages()));
   };
   const submit: SubmitApplication = async () => {
@@ -44,7 +46,7 @@ export default function DevPreview() {
         <div className="container-x flex flex-wrap items-center gap-x-6 gap-y-2 py-3">
           <strong className="text-xs">Development preview · fictional data · nothing is sent, uploaded or stored</strong>
           {pick('Vacancy', Object.keys(fixtures), fixture, choose)}
-          {pick('View', views, view, setView)}
+          {pick('View', views, view, (next) => { setView(next); setDone(false); })}
           {pick('Outcome', outcomes, outcome, setOutcome)}
         </div>
       </div>
@@ -53,8 +55,8 @@ export default function DevPreview() {
           <PrivacyNotice lang={lang} notice={{ version: 'TEST-0', effectiveDate: '2099-01-01', language: lang, purposes: [], body: '[Fictional placeholder. The approved notice text will be shown here.]' }} />
         </div></div>
       ) : (
-        <ApplyShell lang={lang} onLangChange={setLang} vacancy={view === 'closed' ? undefined : vacancy}>
-          {view === 'form' && <ApplicationForm key={fixture} slug={vacancy.slug} lang={lang} submit={submit} />}
+        <ApplyShell lang={lang} onLangChange={setLang} vacancy={view === 'closed' ? undefined : vacancy} confirmed={view === 'confirmation' || (view === 'form' && done)}>
+          {view === 'form' && <ApplicationForm key={fixture} slug={vacancy.slug} lang={lang} submit={submit} onDone={() => setDone(true)} />}
           {view === 'confirmation' && <ApplicationConfirmation lang={lang} reference="TEST-REFERENCE-0000" />}
           {(view === 'closed' || view === 'disabled') && <ApplicationUnavailable lang={lang} kind={view} vacancy={view === 'closed' ? undefined : vacancy} />}
           {view === 'external' && <ApplicationUnavailable lang={lang} kind="external" vacancy={vacancy} externalUrl="https://example.org/fictional-application" />}

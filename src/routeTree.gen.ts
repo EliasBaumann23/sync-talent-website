@@ -35,6 +35,7 @@ import { Route as CareersIndexRouteImport } from './routes/careers.index'
 import { Route as CareersSlugRouteImport } from './routes/careers.$slug'
 import { Route as CareersPrivacyRouteImport } from './routes/careers.privacy'
 import { Route as DevApplicationPreviewRouteImport } from './routes/dev.application-preview'
+import { Route as DevRecruiterPreviewRouteImport } from './routes/dev.recruiter-preview'
 import { Route as KnowledgeHubIndexRouteImport } from './routes/knowledge-hub.index'
 import { Route as KnowledgeHubSlugRouteImport } from './routes/knowledge-hub.$slug'
 import { Route as SelectedEngagementsFoodProcessingAdministrativeOperationsManagerRouteImport } from './routes/selected-engagements.food-processing-administrative-operations-manager'
@@ -46,6 +47,8 @@ import { Route as AuthenticatedAdminIndexRouteImport } from './routes/_authentic
 import { Route as AuthenticatedAdminClientsRouteImport } from './routes/_authenticated/admin.clients'
 import { Route as AuthenticatedAdminSettingsRouteImport } from './routes/_authenticated/admin.settings'
 import { Route as CareersSlugApplyRouteImport } from './routes/careers.$slug_.apply'
+import { Route as AuthenticatedAdminApplicationsIndexRouteImport } from './routes/_authenticated/admin.applications.index'
+import { Route as AuthenticatedAdminApplicationsIdRouteImport } from './routes/_authenticated/admin.applications.$id'
 import { Route as AuthenticatedAdminJobsIndexRouteImport } from './routes/_authenticated/admin.jobs.index'
 import { Route as AuthenticatedAdminJobsNewRouteImport } from './routes/_authenticated/admin.jobs.new'
 import { Route as AuthenticatedAdminJobsIdEditRouteImport } from './routes/_authenticated/admin.jobs.$id.edit'
@@ -183,6 +186,11 @@ const DevApplicationPreviewRoute = DevApplicationPreviewRouteImport.update({
   path: '/dev/application-preview',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DevRecruiterPreviewRoute = DevRecruiterPreviewRouteImport.update({
+  id: '/dev/recruiter-preview',
+  path: '/dev/recruiter-preview',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const KnowledgeHubIndexRoute = KnowledgeHubIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -247,6 +255,18 @@ const CareersSlugApplyRoute = CareersSlugApplyRouteImport.update({
   path: '/careers/$slug/apply',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AuthenticatedAdminApplicationsIndexRoute =
+  AuthenticatedAdminApplicationsIndexRouteImport.update({
+    id: '/applications/',
+    path: '/applications/',
+    getParentRoute: () => AuthenticatedAdminRoute,
+  } as any)
+const AuthenticatedAdminApplicationsIdRoute =
+  AuthenticatedAdminApplicationsIdRouteImport.update({
+    id: '/applications/$id',
+    path: '/applications/$id',
+    getParentRoute: () => AuthenticatedAdminRoute,
+  } as any)
 const AuthenticatedAdminJobsIndexRoute =
   AuthenticatedAdminJobsIndexRouteImport.update({
     id: '/jobs/',
@@ -291,6 +311,7 @@ export interface FileRoutesByFullPath {
   '/careers/$slug': typeof CareersSlugRoute
   '/careers/privacy': typeof CareersPrivacyRoute
   '/dev/application-preview': typeof DevApplicationPreviewRoute
+  '/dev/recruiter-preview': typeof DevRecruiterPreviewRoute
   '/knowledge-hub/$slug': typeof KnowledgeHubSlugRoute
   '/selected-engagements/food-processing-administrative-operations-manager': typeof SelectedEngagementsFoodProcessingAdministrativeOperationsManagerRoute
   '/selected-engagements/hennecke-head-of-service-mexico': typeof SelectedEngagementsHenneckeHeadOfServiceMexicoRoute
@@ -303,7 +324,9 @@ export interface FileRoutesByFullPath {
   '/admin/settings': typeof AuthenticatedAdminSettingsRoute
   '/careers/$slug/apply': typeof CareersSlugApplyRoute
   '/admin/': typeof AuthenticatedAdminIndexRoute
+  '/admin/applications/$id': typeof AuthenticatedAdminApplicationsIdRoute
   '/admin/jobs/new': typeof AuthenticatedAdminJobsNewRoute
+  '/admin/applications/': typeof AuthenticatedAdminApplicationsIndexRoute
   '/admin/jobs/': typeof AuthenticatedAdminJobsIndexRoute
   '/admin/jobs/$id/edit': typeof AuthenticatedAdminJobsIdEditRoute
 }
@@ -330,6 +353,7 @@ export interface FileRoutesByTo {
   '/careers/$slug': typeof CareersSlugRoute
   '/careers/privacy': typeof CareersPrivacyRoute
   '/dev/application-preview': typeof DevApplicationPreviewRoute
+  '/dev/recruiter-preview': typeof DevRecruiterPreviewRoute
   '/knowledge-hub/$slug': typeof KnowledgeHubSlugRoute
   '/selected-engagements/food-processing-administrative-operations-manager': typeof SelectedEngagementsFoodProcessingAdministrativeOperationsManagerRoute
   '/selected-engagements/hennecke-head-of-service-mexico': typeof SelectedEngagementsHenneckeHeadOfServiceMexicoRoute
@@ -342,7 +366,9 @@ export interface FileRoutesByTo {
   '/admin/settings': typeof AuthenticatedAdminSettingsRoute
   '/careers/$slug/apply': typeof CareersSlugApplyRoute
   '/admin': typeof AuthenticatedAdminIndexRoute
+  '/admin/applications/$id': typeof AuthenticatedAdminApplicationsIdRoute
   '/admin/jobs/new': typeof AuthenticatedAdminJobsNewRoute
+  '/admin/applications': typeof AuthenticatedAdminApplicationsIndexRoute
   '/admin/jobs': typeof AuthenticatedAdminJobsIndexRoute
   '/admin/jobs/$id/edit': typeof AuthenticatedAdminJobsIdEditRoute
 }
@@ -373,6 +399,7 @@ export interface FileRoutesById {
   '/careers/$slug': typeof CareersSlugRoute
   '/careers/privacy': typeof CareersPrivacyRoute
   '/dev/application-preview': typeof DevApplicationPreviewRoute
+  '/dev/recruiter-preview': typeof DevRecruiterPreviewRoute
   '/knowledge-hub/$slug': typeof KnowledgeHubSlugRoute
   '/selected-engagements/food-processing-administrative-operations-manager': typeof SelectedEngagementsFoodProcessingAdministrativeOperationsManagerRoute
   '/selected-engagements/hennecke-head-of-service-mexico': typeof SelectedEngagementsHenneckeHeadOfServiceMexicoRoute
@@ -385,7 +412,9 @@ export interface FileRoutesById {
   '/_authenticated/admin/settings': typeof AuthenticatedAdminSettingsRoute
   '/careers/$slug_/apply': typeof CareersSlugApplyRoute
   '/_authenticated/admin/': typeof AuthenticatedAdminIndexRoute
+  '/_authenticated/admin/applications/$id': typeof AuthenticatedAdminApplicationsIdRoute
   '/_authenticated/admin/jobs/new': typeof AuthenticatedAdminJobsNewRoute
+  '/_authenticated/admin/applications/': typeof AuthenticatedAdminApplicationsIndexRoute
   '/_authenticated/admin/jobs/': typeof AuthenticatedAdminJobsIndexRoute
   '/_authenticated/admin/jobs/$id/edit': typeof AuthenticatedAdminJobsIdEditRoute
 }
@@ -416,6 +445,7 @@ export interface FileRouteTypes {
     | '/careers/$slug'
     | '/careers/privacy'
     | '/dev/application-preview'
+    | '/dev/recruiter-preview'
     | '/knowledge-hub/$slug'
     | '/selected-engagements/food-processing-administrative-operations-manager'
     | '/selected-engagements/hennecke-head-of-service-mexico'
@@ -428,7 +458,9 @@ export interface FileRouteTypes {
     | '/admin/settings'
     | '/careers/$slug/apply'
     | '/admin/'
+    | '/admin/applications/$id'
     | '/admin/jobs/new'
+    | '/admin/applications/'
     | '/admin/jobs/'
     | '/admin/jobs/$id/edit'
   fileRoutesByTo: FileRoutesByTo
@@ -455,6 +487,7 @@ export interface FileRouteTypes {
     | '/careers/$slug'
     | '/careers/privacy'
     | '/dev/application-preview'
+    | '/dev/recruiter-preview'
     | '/knowledge-hub/$slug'
     | '/selected-engagements/food-processing-administrative-operations-manager'
     | '/selected-engagements/hennecke-head-of-service-mexico'
@@ -467,7 +500,9 @@ export interface FileRouteTypes {
     | '/admin/settings'
     | '/careers/$slug/apply'
     | '/admin'
+    | '/admin/applications/$id'
     | '/admin/jobs/new'
+    | '/admin/applications'
     | '/admin/jobs'
     | '/admin/jobs/$id/edit'
   id:
@@ -497,6 +532,7 @@ export interface FileRouteTypes {
     | '/careers/$slug'
     | '/careers/privacy'
     | '/dev/application-preview'
+    | '/dev/recruiter-preview'
     | '/knowledge-hub/$slug'
     | '/selected-engagements/food-processing-administrative-operations-manager'
     | '/selected-engagements/hennecke-head-of-service-mexico'
@@ -509,7 +545,9 @@ export interface FileRouteTypes {
     | '/_authenticated/admin/settings'
     | '/careers/$slug_/apply'
     | '/_authenticated/admin/'
+    | '/_authenticated/admin/applications/$id'
     | '/_authenticated/admin/jobs/new'
+    | '/_authenticated/admin/applications/'
     | '/_authenticated/admin/jobs/'
     | '/_authenticated/admin/jobs/$id/edit'
   fileRoutesById: FileRoutesById
@@ -539,6 +577,7 @@ export interface RootRouteChildren {
   CareersSlugRoute: typeof CareersSlugRoute
   CareersPrivacyRoute: typeof CareersPrivacyRoute
   DevApplicationPreviewRoute: typeof DevApplicationPreviewRoute
+  DevRecruiterPreviewRoute: typeof DevRecruiterPreviewRoute
   SelectedEngagementsFoodProcessingAdministrativeOperationsManagerRoute: typeof SelectedEngagementsFoodProcessingAdministrativeOperationsManagerRoute
   SelectedEngagementsHenneckeHeadOfServiceMexicoRoute: typeof SelectedEngagementsHenneckeHeadOfServiceMexicoRoute
   SelectedEngagementsLakoSalesEngineerMexicoRoute: typeof SelectedEngagementsLakoSalesEngineerMexicoRoute
@@ -732,6 +771,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DevApplicationPreviewRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/dev/recruiter-preview': {
+      id: '/dev/recruiter-preview'
+      path: '/dev/recruiter-preview'
+      fullPath: '/dev/recruiter-preview'
+      preLoaderRoute: typeof DevRecruiterPreviewRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/knowledge-hub/': {
       id: '/knowledge-hub/'
       path: '/'
@@ -809,6 +855,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof CareersSlugApplyRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/_authenticated/admin/applications/': {
+      id: '/_authenticated/admin/applications/'
+      path: '/applications'
+      fullPath: '/admin/applications/'
+      preLoaderRoute: typeof AuthenticatedAdminApplicationsIndexRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
+    '/_authenticated/admin/applications/$id': {
+      id: '/_authenticated/admin/applications/$id'
+      path: '/applications/$id'
+      fullPath: '/admin/applications/$id'
+      preLoaderRoute: typeof AuthenticatedAdminApplicationsIdRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
     '/_authenticated/admin/jobs/': {
       id: '/_authenticated/admin/jobs/'
       path: '/jobs'
@@ -837,7 +897,9 @@ interface AuthenticatedAdminRouteChildren {
   AuthenticatedAdminClientsRoute: typeof AuthenticatedAdminClientsRoute
   AuthenticatedAdminSettingsRoute: typeof AuthenticatedAdminSettingsRoute
   AuthenticatedAdminIndexRoute: typeof AuthenticatedAdminIndexRoute
+  AuthenticatedAdminApplicationsIdRoute: typeof AuthenticatedAdminApplicationsIdRoute
   AuthenticatedAdminJobsNewRoute: typeof AuthenticatedAdminJobsNewRoute
+  AuthenticatedAdminApplicationsIndexRoute: typeof AuthenticatedAdminApplicationsIndexRoute
   AuthenticatedAdminJobsIndexRoute: typeof AuthenticatedAdminJobsIndexRoute
   AuthenticatedAdminJobsIdEditRoute: typeof AuthenticatedAdminJobsIdEditRoute
 }
@@ -846,7 +908,10 @@ const AuthenticatedAdminRouteChildren: AuthenticatedAdminRouteChildren = {
   AuthenticatedAdminClientsRoute: AuthenticatedAdminClientsRoute,
   AuthenticatedAdminSettingsRoute: AuthenticatedAdminSettingsRoute,
   AuthenticatedAdminIndexRoute: AuthenticatedAdminIndexRoute,
+  AuthenticatedAdminApplicationsIdRoute: AuthenticatedAdminApplicationsIdRoute,
   AuthenticatedAdminJobsNewRoute: AuthenticatedAdminJobsNewRoute,
+  AuthenticatedAdminApplicationsIndexRoute:
+    AuthenticatedAdminApplicationsIndexRoute,
   AuthenticatedAdminJobsIndexRoute: AuthenticatedAdminJobsIndexRoute,
   AuthenticatedAdminJobsIdEditRoute: AuthenticatedAdminJobsIdEditRoute,
 }
@@ -906,6 +971,7 @@ const rootRouteChildren: RootRouteChildren = {
   CareersSlugRoute: CareersSlugRoute,
   CareersPrivacyRoute: CareersPrivacyRoute,
   DevApplicationPreviewRoute: DevApplicationPreviewRoute,
+  DevRecruiterPreviewRoute: DevRecruiterPreviewRoute,
   SelectedEngagementsFoodProcessingAdministrativeOperationsManagerRoute:
     SelectedEngagementsFoodProcessingAdministrativeOperationsManagerRoute,
   SelectedEngagementsHenneckeHeadOfServiceMexicoRoute:
