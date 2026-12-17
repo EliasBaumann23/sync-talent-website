@@ -50,7 +50,7 @@ Open points for you and counsel:
 
 View: the free plan covers the volume, but candidate CVs are personal data and the contracting party cannot currently be identified from its own published notice. Not recommended for real candidate data until that is resolved. Usable for development with fictional files.
 
-### ClamAV run privately
+### ClamAV run privately (chosen as second layer, 17 Dec 2026; not created)
 
 - Open source, no licence fee. The project's documentation recommends at least 3 GiB of memory (4 GiB preferred), because loading the signatures alone takes more than 1.2 GiB ([ClamAV documentation](https://docs.clamav.net/manual/Installing/Docker.html)). It therefore cannot run inside a Supabase Edge Function (256 MB).
 - On demand (for example Google Cloud Run, started per scan and stopped afterwards): the published free allowance is 180,000 processor-seconds, 360,000 GiB-seconds of memory and 2 million requests a month ([Cloud Run pricing](https://cloud.google.com/run/pricing)). A scan that takes about a minute at 4 GiB uses about 240 GiB-seconds, so a few hundred scans a year stay far inside it. Expected fee USD 0; a billing account is required. Not tested. Needs: a Google Cloud account, a container image rebuilt periodically, a shared secret between `careers-scan` and the scanner, and a region choice. CVs do not leave your own accounts.
@@ -163,7 +163,7 @@ Choice to confirm: Resend recommends sending from a subdomain (for example `noti
 | Service | Monthly |
 | --- | --- |
 | Supabase Pro (from launch) | from USD 25 |
-| Malware protection at launch (strict PDF inspection) | USD 0 |
+| Malware protection at launch (strict PDF inspection plus private ClamAV) | USD 0 expected |
 | attachmentAV Medium (deferred, only if added later) | EUR 49 |
 | Resend | USD 0 up to 3,000 emails |
 | Cloudflare R2 | USD 0 expected |

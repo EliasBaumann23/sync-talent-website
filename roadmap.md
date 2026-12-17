@@ -34,7 +34,7 @@
 - [x] Hosted read-only pre-flight done (nothing written).
 - [x] Scheduler configuration drafted for separate approval: docs/careers/proposed-applications-migration-c-schedules.sql (untested; needs the functions).
 - [ ] Execute Migration A — waits for Elias's review and explicit approval of the SQL. First a hosted transactional rehearsal that is rolled back, then the real run, then post-execution checks.
-- [ ] Open decisions from Elias: whether strict PDF inspection alone may release a CV at launch (asked 17 Dec 2026), Resend US processing and sender domain choice, R2 jurisdiction and optional table export, final bilingual privacy notice and legal review.
-- [ ] External accounts only Elias can open: Resend (+ DNS records at GoDaddy), Google Workspace mailboxes, Cloudflare R2 and Turnstile; Supabase Pro before launch. None opened.
+- [ ] Open decisions from Elias: Google Cloud region for the private ClamAV scanner (two-layer release decided 17 Dec 2026), Resend US processing and sender domain choice, R2 jurisdiction and optional table export, final bilingual privacy notice and legal review.
+- [ ] External accounts only Elias can open: Google Cloud (private ClamAV scanner), Resend (+ DNS records at GoDaddy), Google Workspace mailboxes, Cloudflare R2 and Turnstile; Supabase Pro before launch. None opened.
 - [ ] After Migration A: Migration B (application method on positions), buckets, functions, portal section, Migration C. None started.
 - [ ] LAUNCH GATE: no real candidate data until privacy notice, malware protection, backup strategy and end-to-end security tests are approved; upgrade Supabase to Pro first.

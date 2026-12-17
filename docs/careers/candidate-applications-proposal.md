@@ -21,6 +21,7 @@ Decided 17 Dec 2026 (second round):
 Decided 17 Dec 2026 (third round, malware protection):
 - CV uploads restricted to PDF at launch; 10 MB limit and strict server-side validation kept.
 - attachmentAV and any other paid scanner: not activated. Affordable private alternatives evaluated in section 4.
+- Release rule: strict PDF inspection plus a ClamAV scan run privately in Sync Talent's own Google Cloud account; without a successful scan the CV stays blocked.
 - Quarantine and scanning architecture preserved for later integration; quarantine safeguards not weakened without explicit approval.
 - Private storage, access controls, download logging, Turnstile and request limiting unchanged.
 - The scanner decision does not hold up Migration A, because the database names no provider.
@@ -83,11 +84,11 @@ Context: two internal users, about 20 searches a year. The server never opens or
 ### 4.2 What changes
 
 1. **PDF only.** The form, the function, both buckets (accepted type `application/pdf` only) and the database (Migration A revision 3 refuses any other type) accept PDF and nothing else, up to 10 MB. Allowing another format later needs a new migration and your approval.
-2. **No paid scanner at launch.** attachmentAV is not subscribed to. Its review is kept (companion document, section A) for later.
+2. **No paid scanner at launch.** The scan is done by ClamAV run privately (4.6). attachmentAV is not subscribed to. Its review is kept (companion document, section A) for later.
 3. **The step that decides "clean" is replaceable.** The database stores only the verdict and the name of the check that produced it; it names no provider. Migration A therefore does not depend on the scanner decision.
 4. **Every release records which check cleared the file**, and that record cannot be altered afterwards. If a scanner is added later, files released before it are identifiable and can be re-checked; a file found bad later is blocked by deleting it, which the database makes irreversible.
 
-### 4.3 Proposed check at launch: strict PDF inspection (needs your explicit approval, see 4.6)
+### 4.3 First layer at launch: strict PDF inspection
 
 `careers-scan` would read the quarantined file and release it only if all of the following hold. Anything it cannot fully read is refused.
 
@@ -136,19 +137,26 @@ Measures on the staff side that cover most of the gap at no cost (operating rule
 
 | Option | Monthly fee | Engine | Who receives the CV | Operational effort | View |
 | --- | --- | --- | --- | --- | --- |
-| Strict PDF inspection only | USD 0 | Our own checks | Nobody | None | Proposed for launch |
+| Strict PDF inspection only | USD 0 | Our own checks | Nobody | None | Chosen as first layer |
 | Threatless, hosted, free plan | USD 0 (5 scans an hour); USD 15 for 50 an hour | ClamAV | Threatless | Low | Not for real candidate data today: its published legal notice does not yet name the operating company, and the hosting country is not stated |
-| ClamAV run privately, started on demand (for example Google Cloud Run) | Expected USD 0 at this volume (inside the free allowance); not tested | ClamAV | Nobody outside your own cloud account | Medium: a Google Cloud account with billing, a container to keep updated, about a minute's wait per scan | Best low-cost second layer if you want one |
+| ClamAV run privately, started on demand (for example Google Cloud Run) | Expected USD 0 at this volume (inside the free allowance); not tested | ClamAV | Nobody outside your own cloud account | Medium: a Google Cloud account with billing, a container to keep updated, about a minute's wait per scan | Chosen as second layer (17 Dec 2026); not yet created |
 | ClamAV on a small always-on server | About USD 5 to 15 | ClamAV | Nobody | High: a server with at least 3 to 4 GB of memory to patch and monitor | Not proportionate |
 | attachmentAV | EUR 49 | Sophos | attachmentAV (Europe by default) | Low | Deferred; commercial engine |
 
 ClamAV is a signature engine: a clean result means only that no known signature matched. It is generally regarded as weaker on malicious documents than commercial engines (my assessment, not measured here), so it adds a second opinion rather than replacing the inspection. Public malware-analysis repositories remain excluded.
 
-### 4.6 Decision needed, and when to revisit
+### 4.6 Decision taken, and when to revisit
 
-Your earlier decision was that a CV stays quarantined until a scan succeeds. Treating the strict PDF inspection as that scan changes what "clean" means, so it needs your explicit approval. Until you give it, the design is unchanged: without a scanner, CVs stay blocked.
+Decided by Elias, 17 Dec 2026: **two layers at launch.** A CV is released to staff only after it passes the strict PDF inspection (4.3) **and** a ClamAV scan run privately in a Google Cloud account owned by Sync Talent, started per scan. No paid scanner. This keeps the earlier rule intact: a CV stays quarantined until a scan succeeds.
 
-Proposed points at which a signature scanner is added (each is a configuration step, no database change):
+- Order: inspection first (a refused file is never sent to the scanner), then ClamAV. Only "inspection passed and no signature matched" gives clean; the recorded check name carries both, for example `pdf-structure-v1+clamav`.
+- ClamAV unreachable, slow, starting up or returning an error: the CV stays in quarantine as pending and follows the retry and escalation rules in 4.1. It is never released on inspection alone.
+- A signature match: status infected, file deleted, staff see "document rejected".
+- The scanner accepts requests only from `careers-scan`, authenticated with a shared secret; it keeps no copy of the file and logs no file names or contents.
+- Nothing has been created. It needs a Google Cloud account with billing that only you can open, a region choice, and your approval before activation. Expected fee USD 0 at this volume (not tested). Upkeep: the container is rebuilt periodically; signatures are refreshed at each start.
+- Development with fictional files can proceed with the inspection and the standard harmless scanner test file before the Google Cloud part exists.
+
+Proposed points at which a commercial scanner replaces or joins ClamAV (each is a configuration step, no database change):
 - before any format other than PDF is accepted;
 - before historical CVs are imported (a one-month subscription would cover a bulk import);
 - if a client, auditor or counsel requires virus scanning;
@@ -276,7 +284,7 @@ For roughly 1,000–5,000 historical CVs the schema already carries: candidate `
 | Item | Development | Production |
 | --- | --- | --- |
 | Supabase | Free, USD 0 | Pro, from USD 25/month |
-| Malware protection: strict PDF inspection inside our own function | USD 0 | USD 0 |
+| Malware protection: strict PDF inspection plus private ClamAV on Google Cloud | USD 0 | USD 0 expected (inside the free allowance; billing account required; not tested) |
 | attachmentAV (deferred, not subscribed) | not used | EUR 49/month if added later |
 | Resend | USD 0 (3,000 emails/month, 100/day) | USD 0; USD 20/month above that |
 | Cloudflare R2 | not needed | USD 0 expected; under USD 1/month even at 50 GB |
@@ -355,14 +363,14 @@ Still to be written with the functions and portal:
 
 Decisions:
 1. Approval of the Migration A SQL (revision 3) after your review. It differs from revision 2 in four lines, listed in section 6.
-2. Malware protection at launch: whether a CV may be released to staff after passing the strict PDF inspection alone (section 4.6), with or without a private ClamAV second layer. No scanner subscription is proposed.
+2. Private ClamAV scanner: Google Cloud region, and approval to create it once you have opened the account. (Decided: two layers, inspection plus private ClamAV.)
 3. Resend: counsel's view on processing in the United States; whether to keep the sender on the main domain as you specified or use a subdomain as Resend recommends; sending region.
 4. Cloudflare R2: storage jurisdiction (European Union, United States, or a best-effort regional preference); whether to add the daily encrypted export of the candidate tables with 35-day retention.
 5. Approval of the scheduler configuration (Migration C) once the functions exist.
 6. Final bilingual privacy notice and legal review of the retention periods, including the periods in section 9.
 
 Accounts and items only you can create (none created, nothing requested yet):
-- No scanner account is needed for the proposed launch setup.
+- Google Cloud account with billing enabled, for the private ClamAV scanner.
 - Resend account, verified domain (DNS records at your DNS host, GoDaddy), a sending-only access key and a callback signing secret.
 - Google Workspace: the shared `careers@sync-talent.io` mailbox; `notifications@sync-talent.io` as an address or alias.
 - Cloudflare account with R2 enabled, one private bucket, one access key limited to that bucket.
