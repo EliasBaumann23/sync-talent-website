@@ -1,0 +1,33 @@
+"""Prints the earlier Migration A acceptance tests for use after Migration C. Every change is listed here:
+ 1. A stored security result now names the checksum of the examined file, so each fixture that writes a result directly
+    also writes the checksum (two mechanical substitutions).
+ 2. Anonymization now needs a recorded erasure first: tests 10 and 41 record one before anonymizing.
+ 3. Dropped, because Migration C replaces what they tested, and covered by the C tests named:
+    35-39 (direct use of a download grant -> C12), 42 (note redaction order -> C10), X4 (structure -> C01),
+    the three direct-use lines of test 29 (-> C12).
+"""
+import re, sys
+src = ''.join(open(p).read() for p in sys.argv[1:])
+parts = re.split(r"(?m)^(?=SELECT pg_temp\.test\(')", src)
+out = []
+for part in parts:
+    m = re.match(r"SELECT pg_temp\.test\('([^']+)'", part)
+    label = m.group(1) if m else None
+    if label in {'35', '36', '37', '38', '39', '42', 'X4'}:
+        continue
+    part = part.replace("inspection_engine='pdf-structure-v1'", "inspection_engine='pdf-structure-v1', inspection_sha256=sha256")
+    part = part.replace("scan_engine='clamav'", "scan_engine='clamav', scan_sha256=sha256")
+    if label == '10':
+        part = part.replace(" PERFORM pg_temp.app('a');\n", " PERFORM pg_temp.app('a'); PERFORM pg_temp.x('s', $q$insert into public.careers_erasure_log(application_id,scope,reason) values('{a}','anonymized','retention')$q$);\n", 1)
+    if label == '41':
+        a = " PERFORM pg_temp.x('s', $q$update public.careers_applications set status='withdrawn', anonymized_at=now()"
+        b = " PERFORM pg_temp.x('s', $q$update public.careers_candidates set anonymized_at=now(), merged_into='{tg}'"
+        assert a in part and b in part
+        part = part.replace(a, " PERFORM pg_temp.x('s', $q$insert into public.careers_erasure_log(application_id,scope,reason) values('{a}','anonymized','retention')$q$);\n" + a)
+        part = part.replace(b, " PERFORM pg_temp.x('s', $q$insert into public.careers_erasure_log(candidate_id,scope,reason) values('{gone}','anonymized','retention')$q$);\n" + b)
+    if label == '29':
+        lines = part.split('\n'); kept = [l for l in lines if 'pg_temp.use(' not in l and "cv_download_started:{E}'" not in l]
+        assert len(lines) - len(kept) == 3, len(lines) - len(kept); part = '\n'.join(kept)
+    assert 'pg_temp.use(' not in part, label
+    out.append(part)
+sys.stdout.write(''.join(out))
