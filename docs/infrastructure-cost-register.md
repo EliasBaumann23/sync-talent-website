@@ -1,0 +1,56 @@
+# Project Atlas — infrastructure cost register
+
+Last updated 17 Dec 2026. Annual ceiling set by Elias: MXN 200,000 (a maximum, not a target). List prices are the providers' published prices as read on 17 Dec 2026, before taxes and currency conversion. Nothing in sections 3 to 5 is approved or active. Every paid service, upgrade or billing activation needs Elias's explicit approval.
+
+## 1. Existing costs
+
+| Item | Purpose | Cost |
+| --- | --- | --- |
+| Netlify | Website hosting (unchanged) | Plan and amount not known to me; to be filled in by Elias |
+| Domain `sync-talent.io` and DNS (GoDaddy) | Web address | Not known to me |
+| Google Workspace | Company mailboxes | Not known to me |
+| Lovable | Building and maintaining the site | Not known to me |
+| Supabase, Free plan | Careers data and sign-in | USD 0 |
+
+## 2. Approved additional costs
+
+None.
+
+## 3. Proposed but unapproved costs
+
+| Item | Monthly | Annual | When | Status |
+| --- | --- | --- | --- | --- |
+| Supabase Pro | from USD 25 | from USD 300 | Before production launch, not during development | Provisional; needs confirmation of operational and backup requirements, then explicit approval |
+
+Supabase Pro, in the nine points required for any paid recommendation:
+1. Problem: on the Free plan the project pauses after about a week without activity, which would stop the public vacancy list and applications; Free has no daily database backups and 1 GB of file storage.
+2. Why existing infrastructure is not enough: these are limits of the Free plan itself.
+3. Alternatives: stay on Free with a scheduled keep-alive request and our own encrypted exports to Cloudflare R2.
+4. Trade-offs: staying on Free costs nothing but leaves recovery entirely to our own export process and depends on a workaround against pausing; Pro gives daily database backups kept 7 days (files are not included in either case, hence the R2 copy).
+5. Cost: from USD 25 a month, USD 300 a year, plus usage beyond the included amounts (not expected at this scale).
+6. One-time cost: none.
+7. Maintenance: none added.
+8. Benefit: no pausing; provider-run daily database recovery point.
+9. Justified when: real candidate data is about to be collected. To be re-examined at step 8 of the sequence, when the backup configuration is tested; the decision is yours.
+
+## 4. Estimated usage-based costs (none active)
+
+| Item | Free allowance | Expected at current scale | Control proposed |
+| --- | --- | --- | --- |
+| Private ClamAV on Google Cloud, on demand | Published monthly free allowance for on-demand containers | USD 0 expected; **unverified**. Costs at 100, 500 and 1,000 CVs a month, memory, start-up and scan times will be demonstrated before anything is provisioned | Instance and request ceilings, a budget alert, our own daily scan ceiling; to be confirmed in the scanner phase. Account setup deferred |
+| Resend | 3,000 emails a month, 100 a day | USD 0 | Stay on Free; the free plan refuses rather than bills above its limit (to be confirmed at setup) |
+| Cloudflare R2 (CV backup copies) | 10 GB stored, 1 million write and 10 million read operations a month | USD 0; a payment method is required on the account | 35-day retention keeps storage small; usage alert to be set at setup |
+| Cloudflare Turnstile | Free | USD 0 | None needed |
+| Supabase Edge Functions and scheduled runs | Included in the plan | USD 0 | Request limiting and attempt ceilings already in the design |
+
+## 5. Optional future investments (not proposed now)
+
+| Item | Cost | Would become justified when |
+| --- | --- | --- |
+| attachmentAV (commercial scanner) | EUR 49 a month | Another file format is accepted, a client or counsel requires a commercial scanner, or ClamAV proves inadequate |
+| Resend paid plan | USD 20 a month | More than 3,000 emails a month or 100 a day |
+| Threatless Starter | USD 15 a month | Not recommended today (operator not identified in its own legal notice) |
+
+## 6. Summary
+
+Additional recurring cost in production as currently estimated: about USD 25 a month (USD 300 a year), all of it Supabase Pro, unapproved and subject to verification. During development: USD 0.
