@@ -85,7 +85,7 @@ Forward compatibility for Atlas Talent (nothing built now): documents are versio
 | --- | --- | --- |
 | View applications dashboard, counters, search, filters | Yes | Yes |
 | View candidate details and history | Yes | Yes |
-| Download CV (logged) | Yes | Yes |
+| Download CV (logged) — confirmed 17 Dec 2026 | Yes | Yes |
 | Add internal notes | Yes | Yes |
 | Change status: New, In Review, Shortlisted, Interview | Yes | Yes |
 | Change status: Rejected, Hired, Withdrawn | Yes | No |
@@ -189,7 +189,7 @@ Test data: fictional only, transactional where possible, removed and counted to 
 
 1. Server layer: APPROVED 17 Dec 2026 — Supabase Edge Functions; Netlify unchanged.
 2. Approve the custom request limit tradeoff.
-3. Confirm or adjust the permission matrix.
+3. Permission matrix: Editor CV download CONFIRMED 17 Dec 2026 (every download logged). Confirm or adjust the remaining rows.
 4. Retention periods and privacy notice text (with counsel).
 5. Email service and the notification recipient.
 6. Supabase plan: currently FREE (confirmed 17 Dec 2026). Decide whether to move to Pro before candidate data is collected.

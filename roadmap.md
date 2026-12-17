@@ -29,4 +29,5 @@
 - [x] Functional and technical proposal written: docs/careers/candidate-applications-proposal.md. Nothing migrated, configured or deployed.
 - [x] Server layer approved: Supabase Edge Functions (17 Dec 2026).
 - [x] Supabase plan confirmed as Free; upgrade to Pro recommended before collecting candidate data (Elias to decide).
+- [x] Editors may download candidate CVs; every download is logged (confirmed 17 Dec 2026).
 - [ ] Awaiting Elias's explicit approval of the full proposal and remaining open decisions (section 13) before any migration, bucket, function or setting change.
