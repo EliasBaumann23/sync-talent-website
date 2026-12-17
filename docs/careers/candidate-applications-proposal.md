@@ -136,7 +136,7 @@ I have not reviewed Resend's data-processing or compliance terms; please check t
 | Antivirus scanning (optional, Phase 5) | Not priced yet |
 | Netlify | No change |
 
-I do not know which Supabase plan your project is on. For a system holding candidate personal data I recommend Pro, mainly for backups and no pausing. Edge Function usage quotas were not checked; expected volume is very low.
+Your project is on the Free plan (confirmed 17 Dec 2026). On Free, 1 GB of file storage is the ceiling for CVs (about 100 files at the 10 MB maximum, more at typical sizes), and the project pauses after a week of inactivity, which would stop the public Careers feed and applications until it is resumed. For a system holding candidate personal data I recommend Pro, mainly for backups and no pausing. Edge Function usage quotas were not checked; expected volume is very low.
 
 ## 10. Development phases and effort
 
@@ -192,5 +192,5 @@ Test data: fictional only, transactional where possible, removed and counted to 
 3. Confirm or adjust the permission matrix.
 4. Retention periods and privacy notice text (with counsel).
 5. Email service and the notification recipient.
-6. Supabase plan.
+6. Supabase plan: currently FREE (confirmed 17 Dec 2026). Decide whether to move to Pro before candidate data is collected.
 7. Antivirus scanning now, later, or not at all.
