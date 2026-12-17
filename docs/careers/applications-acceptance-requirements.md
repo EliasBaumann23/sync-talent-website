@@ -79,3 +79,62 @@ Permanent Migration B and the editor adjustment are done (17 Dec 2026); the edit
 - Before activation: approved bilingual Privacy Notice with server-provided version, effective date and purposes; operational careers@sync-talent.io mailbox; legal confirmation of consent wording and retention periods.
 - Re-test with the real submission path: nothing persisted in the browser, session replay and analytics capture no field values or file names, server re-validates every field and the PDF.
 - Not executed in Package 2: External application link on a published vacancy in a browser (no published vacancy exists); HTTP response of the development preview address on a published build (bundle contents checked instead).
+
+## G. Implementation Package 3 — Recruiter Experience (17 Dec 2026)
+
+Frontend only. No database object, permission, policy, trigger, bucket or function was added or changed; hosted fingerprint after the package: `797c01db22ed77be5be29cf5815090b2 (590 lines)`, 0 applications, 0 candidates, 1 vacancy (external, draft), 1 account, 0 buckets, switch `SELECT false`.
+
+Evidence levels: **DB** = the portal's real data-access code run against the isolated hosted-like database with fictional data (`tests/careers/recruiter/run.sh`, 19 checks); **UI** = browser checks in the development-only preview with fictional data (rules imitated, proves nothing about the database); **Unit** = `tests/careers/recruiter.test.ts`; **Hosted** = read-only checks on the hosted project.
+
+| # | Test | Result | Evidence |
+|---|---|---|---|
+| 1 | Unauthenticated access denied | PASS | DB; Hosted (six tables 401 without a session; `/admin/applications` and `/admin/applications/:id` redirect to sign-in) |
+| 2 | Unauthorized and inactive staff denied | PASS | DB (no role, deactivated role: nothing readable or writable) |
+| 3 | Admin and Editor reading | PASS | DB |
+| 4 | Role-restricted status actions | PASS | DB + Unit + UI |
+| 5 | Unauthorized direct mutations rejected | PASS | DB (seven direct attempts refused) |
+| 6 | Candidate data cleared when authorization is lost | PARTIAL | Code only (sign-out event, role re-check on focus and every two minutes clear the cache); needs a real signed-in session |
+| 7 | Navigation and routes | PARTIAL | Routes build and redirect when signed out; the signed-in navigation needs a real session |
+| 8 | Hosted empty state | PARTIAL | UI with an empty data set; Hosted has 0 applications and accepts the queries (200, empty); not seen signed in |
+| 9 | Counters | PASS | DB + UI |
+| 10 | Search and filters | PASS | DB + UI |
+| 11 | Pagination and bounded loading | PASS | DB + UI |
+| 12 | Table view | PASS | UI |
+| 13 | Kanban, all seven statuses | PASS | UI |
+| 14 | Switching views keeps filters | PASS | UI |
+| 15 | Both views show the same state | PASS | UI (one query layer, one refresh) |
+| 16 | Detail shows authorized fields | PASS | DB + UI |
+| 17 | Related applications | PASS | DB + UI |
+| 18 | Permitted transitions | PASS | DB + UI |
+| 19 | Unauthorized transitions refused | PASS | DB |
+| 20 | Terminal transitions: Admin + confirmation | PASS | DB (Admin only) + UI (confirmation) |
+| 21 | Reopening | PASS | DB |
+| 22 | Notes append-only | PASS | DB + UI |
+| 23 | Activity history from recorded events | PASS | DB + UI |
+| 24 | Consent: granted, declined, withdrawn, not recorded | PASS | DB + Unit + UI |
+| 25 | Anonymized records | PASS | DB + UI |
+| 26 | CV security labels | PASS | Unit + DB |
+| 27 | Unknown or inconsistent states unavailable | PASS | Unit + UI |
+| 28 | No download, signed URL or preview | PASS | DB (storage path, bucket, checksum unreadable; grant creation refused) + UI (no link) |
+| 29 | Candidate data not persisted or transmitted | PARTIAL | UI: nothing in storage, cookies, address or request addresses in the preview. Not checked against the real portal; see limitation L2 |
+| 30 | Public routes cannot reach candidate data | PASS | DB + Hosted |
+| 31 | Desktop, tablet, mobile | PASS | UI (1280, 768, 390; no sideways overflow) |
+| 32 | Keyboard and accessible status actions | PARTIAL | UI (status menu operated by keyboard, labelled controls); no screen-reader test |
+| 33 | Positions, Clients, Dashboard, Account Security intact | PARTIAL | Build and existing unit tests pass; only the navigation list and a session check were added to the portal frame; not exercised signed in |
+| 34 | Three Package 2 refinements | PASS | Unit + UI |
+| 35 | Native submissions and publication disabled | PASS | Hosted (switch `SELECT false`); public apply page unchanged |
+| 36 | External application behaviour preserved | PASS | Code unchanged except the heading/metadata frame; Hosted vacancy still external, draft |
+| 37 | Fixtures and previews excluded from production | PARTIAL | Production build contains no fixture text; the HTTP response of `/dev/*` in a published build could not be served in the sandbox. **Outstanding production blocker until checked.** |
+| 38 | Hosted fingerprint, records, permissions unchanged | PASS | Hosted |
+
+Limitations and dependencies for later packages:
+
+- **L1 Staff names.** A staff member can read only their own role row, so notes and history show "You", "Another staff member" or "System". Showing names needs a staff directory readable by staff (database change, later package).
+- **L2 Search text in database requests.** The search words travel inside the encrypted request to the database API as part of its address and can appear in the hosted project's own request log. Keeping them out needs a database search function (later package). They never appear in the site's address, storage or cookies.
+- **L3 Position search** matches position titles through the staff-readable position list (up to 1,000 positions, 100 matches per word).
+- **L4 Notes on anonymized applications** are blocked by the interface; the installed database rule does not forbid them. Enforce in the database with the erasure work.
+- **L5 Candidate match decisions** (a "suggested" match) are shown as information only; confirming or rejecting stays out of this package.
+- **L6 CV status filter "Removed"** matches any application with a removed file, even if a newer file exists.
+- **L7 Signed-in acceptance** on the hosted portal (tests 6, 7, 8, 29, 33) needs a staff session: Elias's own, or separately authorized temporary accounts.
+
+Carried forward unchanged: sections A–F, tests 06, 20, 30, 39, B17, security advisor findings, External vacancy publication browser workflow, screen-reader testing, analytics protection.

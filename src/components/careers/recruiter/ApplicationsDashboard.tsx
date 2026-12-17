@@ -199,7 +199,7 @@ function KanbanView({ filters }: { filters: Filters }) {
   return (
     <>
     {problem && <div role="alert" className="mt-6 flex flex-wrap items-start justify-between gap-3 border-l-2 border-destructive pl-4 text-sm" data-testid="kanban-problem"><p className="min-w-0 break-words">{problem}</p><Button variant="ghost" size="sm" onClick={() => setProblem('')}>Dismiss</Button></div>}
-    <section aria-label="Recruitment pipeline" className="mt-6 overflow-x-auto pb-4" data-testid="apps-kanban" tabIndex={0}>
+    <section aria-label="Recruitment pipeline" className="relative mt-6 overflow-x-auto pb-4" data-testid="apps-kanban" tabIndex={0}>
       <div className="flex min-w-max gap-4">
         {columns.map((status) => <KanbanColumn key={`${status}-${JSON.stringify(filters)}`} status={status} filters={filters} onProblem={setProblem} />)}
       </div>
