@@ -51,7 +51,7 @@ No discrepancy; execution proceeded.
 | New constraints | — | 82 check, 18 foreign key, 15 primary key, 8 unique; all validated | PASS |
 | Row security on the 15 tables | enabled and forced | enabled and forced on all 15 | PASS |
 | Table owner | `postgres` | `postgres` on all 15 | PASS |
-| **New-object fingerprint** | `968e0a88d8b8645b4bf763a97766eaf4` | `968e0a88d8b8645b4bf763a97766eaf4` | PASS (see limitation 1) |
+| **New-object fingerprint** | hosted rehearsal: `f25edc578a6b57c66bf88b9276d49892` | `968e0a88d8b8645b4bf763a97766eaf4` | DIFFERENT VALUE, RECONCILED (section 10): line endings in the stored function text only |
 
 ### 3.2 Restricted role `sync_careers_app_audit_writer`
 
@@ -139,11 +139,11 @@ Read for Admin and Editor: notices, retention settings, candidates, applications
 
 ## 4. Security and permissions assessment
 
-The installed structure equals the reviewed and rehearsed design: fingerprint match, forced row security everywhere, nothing for anonymous visitors, column-level limits for staff, explicit backend rights without TRUNCATE, append-only history written solely by a role nobody can assume. Existing Careers objects, records, permissions and the administrator account are unchanged.
+The installed structure equals the reviewed and rehearsed design: every fingerprinted element identical once line endings in function text are disregarded (section 10), forced row security everywhere, nothing for anonymous visitors, column-level limits for staff, explicit backend rights without TRUNCATE, append-only history written solely by a role nobody can assume. Existing Careers objects, records, permissions and the administrator account are unchanged.
 
 ## 5. Warnings, discrepancies and limitations
 
-1. The new-object fingerprint was compared with the value from the practice runs in the hosted-like database (`968e0a88d8b8645b4bf763a97766eaf4`). The value printed by the hosted rehearsal is in the `REHEARSAL_RESULT` text ("new-object fingerprint …"), which was not passed on. Elias can confirm it equals the value above.
+1. Corrected 17 Dec 2026, 19:30 UTC. The first version of this report compared the new-object fingerprint only with the practice-run value and marked it PASS. The hosted rehearsal actually printed `f25edc578a6b57c66bf88b9276d49892`, which differs from the permanent value `968e0a88d8b8645b4bf763a97766eaf4`. Cause and reconciliation: section 10.
 2. Platform advisor, information level: `careers_apply_limits` and `careers_upload_intents` have row security without policies. Intended: only the backend may use them. No action.
 3. Platform advisor, performance, information level: 7 foreign keys without their own index (`careers_applications.repeat_of`, `careers_candidates.merged_into`, `careers_consents.notice_id`, `careers_data_requests.application_id` and `.candidate_id`, `careers_download_grants.application_id`, `careers_upload_intents.job_id`); 2 overlapping read policies on `careers_download_grants` (all grants for Admin, own grants for staff). Irrelevant at the expected volume; part of the reviewed design; not changed.
 4. Platform advisor findings that predate this migration and are unchanged: the public vacancy feed function is callable without sign-in (intended); `careers_role()` is callable by signed-in users (required by the policies); leaked-password protection is off in the Auth settings (a dashboard setting; not changed, since no setting change was authorized); the existing `careers_own_role` policy re-evaluates its identity check per row (performance note, one-row table).
@@ -168,3 +168,67 @@ Migration B, Migration C, application form, Applications portal, storage buckets
 ## 9. Recommended next step
 
 Migration B (how a vacancy accepts applications), as a proposal with complete SQL, hosted-like tests and a hosted rollback rehearsal, for separate approval. It is the smallest remaining database step and the application form depends on it. Cost: USD 0.
+
+## 10. Fingerprint reconciliation (17 Dec 2026, 19:20–19:30 UTC, read-only)
+
+Requested by Elias after comparing this report with the raw hosted rehearsal output. Nothing was written to the hosted database: three read-only queries, plus two runs of the rehearsal script in the isolated local test database.
+
+### 10.1 Values
+
+| Source | New-object fingerprint |
+|---|---|
+| Hosted rehearsal, SQL Editor, as `postgres` (raw output, supplied by Elias) | `f25edc578a6b57c66bf88b9276d49892` |
+| Permanent objects, first post-execution check | `968e0a88d8b8645b4bf763a97766eaf4` |
+| Permanent objects, identical rehearsal query re-run now | `968e0a88d8b8645b4bf763a97766eaf4` (420 lines) |
+| Permanent objects, same query with one change: line breaks in function text counted as CR+LF instead of LF | `f25edc578a6b57c66bf88b9276d49892` (420 lines) |
+
+### 10.2 Method
+
+1. The fingerprint query is `pg_temp.fp(...)`, lines 9–25 of `migration-a-hosted-rehearsal.sql`, called on line 1435 with the 15 tables, the 13 functions and `roles = false`. It hashes 420 sorted lines: 13 functions (signature, owner, permissions, security-definer flag, configuration, MD5 of the stored source text), 15 tables (owner, permissions, row-security flags), every column (type, not-null, column permissions, default), every policy, trigger, constraint and index definition. With `roles = false` it contains no roles, memberships or default privileges.
+2. The same expression, copied without change, was run read-only against the permanent objects: `968e…`.
+3. Re-run with a single substitution, `md5(replace(prosrc, E'\n', E'\r\n'))` in place of `md5(prosrc)`: `f25e…`, the exact hosted rehearsal value. A third variant (trailing spaces removed) left the value at `968e…`.
+4. Independent reproduction in the isolated local database (pre-Migration-A state): the rehearsal script run as saved (LF line endings) printed `968e…`; a copy differing only in CR+LF line endings printed `f25e…`. Both runs: 54 passed, 3 partial (06, 20, 30), 1 not executed (39), 0 failed; both rolled back.
+
+### 10.3 Cause
+
+The rehearsal SQL reached the SQL Editor with Windows-style line endings (CR+LF). PostgreSQL stores a function's source text exactly as received, so the 13 function bodies held a carriage return before each line break during the rehearsal. The permanent migration was sent from the reviewed file, which uses LF only. The fingerprint hashes the raw function text, so the 13 function lines differ and the total differs. Which step introduced the CR+LF (download, text editor, clipboard or the SQL Editor itself) cannot be determined from here.
+
+Origin by category: fingerprint method — same query both times, but sensitive to line endings in function text; ordering — no; database metadata — only `pg_proc.prosrc` of the 13 functions; permissions — no; role memberships — not part of this fingerprint; object differences — none apart from the carriage returns.
+
+A matching MD5 after that one substitution means the other 407 lines (tables, columns, constraints, indexes, policies, triggers) and, inside the 13 function lines, the signature, owner, permissions, security-definer flag and configuration were identical between the hosted rehearsal and the permanent installation.
+
+### 10.4 Function text against the reviewed file
+
+| Function | MD5 of installed text | MD5 of the body in the reviewed revision 4 file | Carriage returns installed |
+|---|---|---|---|
+| careers_actor | d9032d5173db0e5c0883b89c1386a34a | identical | 0 |
+| careers_app_audit | 3d4d5639cbdb9edb7b14cd2e33332b9d | identical | 0 |
+| careers_apply_limit_hit | 453993b6128660ad42c7f03f8d114782 | identical | 0 |
+| careers_apply_limits_purge | 80559a8059cd2b37977481d4f24678b3 | identical | 0 |
+| careers_block_change | 24ccfea7f9c6380d2b91b1bcb91fe18d | identical | 0 |
+| careers_guard_document | d86bd21664ae257adc10213f77b10be3 | identical | 0 |
+| careers_guard_download_grant | 0db82766d2c28d52207b57a7db69104c | identical | 0 |
+| careers_guard_note | fd8a3a9a9987d4ea1dc47e5440895293 | identical | 0 |
+| careers_job_finish | 935f8684de66eadb8c0298d7e4ffeae2 | identical | 0 |
+| careers_job_start | 9c40e5bfa87c1355784a197e7d608d2e | identical | 0 |
+| careers_stamp_staff_row | c6b308d4ceb647b74f9dbe0f7b0506f6 | identical | 0 |
+| careers_validate_application | d21fa66a9e4533aeff06872a15996f49 | identical | 0 |
+| careers_validate_candidate | 9a0f0784793a477b32758e66dd8681ca | identical | 0 |
+
+No function in schema `public`, and no constraint, policy or column default, contains a carriage return.
+
+### 10.5 Implications
+
+- Functional: none found. A carriage return between statements is whitespace to the SQL and PL/pgSQL parsers. No string literal in the 13 bodies spans a line break, so no stored or compared value contained one. The nine comment lines end at the line break either way. The same tests gave the same results with both line-ending styles locally, and the hosted rehearsal passed with CR+LF.
+- Security: none. Owners, permissions, security-definer flags, `search_path` settings, policies and triggers are identical.
+- The permanent installation is the cleaner of the two: its function text is byte-identical to the reviewed file.
+
+### 10.6 Conclusion and limits
+
+The permanent installation satisfies the reviewed and rehearsed revision 4 specification. The object-by-object comparison of step 5 was not needed in full, because the fingerprints agree once the line-ending difference is applied; the function-by-function comparison above was done regardless.
+
+Limits: the hosted rehearsal was rolled back, so its objects cannot be inspected; the conclusion rests on reproducing its exact fingerprint in two independent ways. The local reproduction ran on the isolated database, not on hosted.
+
+Error on my side: the first report marked the fingerprint PASS against a practice-run value. For Migration B and later, the fingerprint will hash function text with line endings normalised, and the rehearsal and the permanent run will be compared against the hosted rehearsal value only.
+
+Cost: USD 0. No migration, object, permission, record, infrastructure or billing change. Migration B not started.
