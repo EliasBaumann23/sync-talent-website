@@ -26,10 +26,14 @@
 
 ## Native candidate applications
 
-- [x] Proposal written; architecture approved by Elias with conditions (17 Dec 2026): Supabase functions, Free for development and Pro before launch, logged CV downloads for Admin and Editor, Turnstile, custom limits, Resend, retention 12/24 months.
-- [x] Proposal revised to revision 2 (limits, quarantine and scanning, email queue, identity matching, backup and recovery, Atlas Talent readiness, costs, test plan): docs/careers/candidate-applications-proposal.md.
-- [x] Migration A drafted (docs/careers/proposed-applications-migration-a.sql) and tested only in an isolated local database: 26 new tests + 12 earlier tests pass; existing Careers objects fingerprint-identical before and after. Reproduce with tests/careers/bootstrap_local_db.sh.
-- [ ] Execute Migration A — waits for Elias's explicit approval of the SQL. Then run a transactional hosted rehearsal.
-- [ ] Open decisions from Elias: scanner (after checking its data-processing terms), US processing by Resend, team notification address, backup storage provider, schedule frequency, final bilingual privacy notice and legal review.
-- [ ] After Migration A: Migration B (application method on positions), buckets, functions, portal section, Migration C (schedules). None started.
+- [x] Proposal revisions 1–2 written; revision 2 approved in principle by Elias (17 Dec 2026).
+- [x] Proposal revision 3 with his second-round decisions (attachmentAV, Resend addresses, Cloudflare R2, schedule frequencies): docs/careers/candidate-applications-proposal.md.
+- [x] Provider reviews and setup instructions: docs/careers/applications-infrastructure-review.md.
+- [x] Migration A revision 2 (15 tables, 13 functions) drafted for review; tested only in the hosted-like isolated database (non-superuser, hosted default privileges): 32 new + 12 earlier tests pass; existing objects fingerprint-identical. Reproduce with tests/careers/bootstrap_local_db.sh.
+- [x] Hosted read-only pre-flight done (nothing written).
+- [x] Scheduler configuration drafted for separate approval: docs/careers/proposed-applications-migration-c-schedules.sql (untested; needs the functions).
+- [ ] Execute Migration A — waits for Elias's review and explicit approval of the SQL. First a hosted transactional rehearsal that is rolled back, then the real run, then post-execution checks.
+- [ ] Open decisions from Elias: scanner region and terms, Resend US processing and sender domain choice, R2 jurisdiction and optional table export, final bilingual privacy notice and legal review.
+- [ ] External accounts only Elias can open: attachmentAV, Resend (+ DNS records at GoDaddy), Google Workspace mailboxes, Cloudflare R2 and Turnstile; Supabase Pro before launch. None opened.
+- [ ] After Migration A: Migration B (application method on positions), buckets, functions, portal section, Migration C. None started.
 - [ ] LAUNCH GATE: no real candidate data until privacy notice, malware protection, backup strategy and end-to-end security tests are approved; upgrade Supabase to Pro first.

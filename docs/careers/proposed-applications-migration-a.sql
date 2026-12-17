@@ -1,6 +1,12 @@
 -- PROPOSAL ONLY — DO NOT RUN WITHOUT ELIAS'S EXPLICIT APPROVAL OF THIS SQL.
--- Candidate applications, Migration A: additive structure only.
--- Creates 13 new careers_* tables, 1 restricted NOLOGIN role, 9 functions and their triggers.
+-- Candidate applications, Migration A, revision 2 (17 Dec 2026): additive structure only.
+-- Creates 15 new careers_* tables, 1 restricted NOLOGIN role, 13 functions and their triggers.
+-- Revision 2 adds, following Elias's decisions of 17 Dec 2026: bounded scan and email retries, scan state rules that even the
+-- service cannot break, single-use logged CV download grants (authorization and delivery recorded separately), backup markers,
+-- and a run register that makes scheduled processes single-instance and monitorable.
+-- Hosted Supabase note: schema public carries default privileges that give anon and authenticated full rights on every new
+-- table and function. Every object below is therefore explicitly revoked, and the final block fails the whole transaction
+-- if any anonymous privilege is left.
 -- Does NOT alter, drop or replace any existing table, function, policy, trigger, role, bucket or setting.
 -- Deliberately fails on any name collision (no IF NOT EXISTS / OR REPLACE / DROP).
 -- The only data written is one configuration row (provisional retention periods: 12 and 24 months).
@@ -113,10 +119,27 @@ CREATE TABLE public.careers_application_documents (
  sha256 text NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
  scan_status text NOT NULL DEFAULT 'pending' CHECK (scan_status IN ('pending','clean','infected','failed')),
  scan_engine text CHECK (char_length(scan_engine) <= 80),
- scan_attempts integer NOT NULL DEFAULT 0 CHECK (scan_attempts >= 0),
+ scan_attempts integer NOT NULL DEFAULT 0 CHECK (scan_attempts BETWEEN 0 AND 12),   -- hard ceiling: no endless retry loop
+ scan_next_attempt_at timestamptz NOT NULL DEFAULT now(), scan_locked_until timestamptz,
+ scan_last_error_code text CHECK (char_length(scan_last_error_code) <= 100),
  scanned_at timestamptz, released_at timestamptz, deleted_at timestamptz,
+ -- Independent encrypted backup markers (the copy itself lives outside Supabase).
+ backed_up_at timestamptz, backup_verified_at timestamptz, backup_removed_at timestamptz,
  created_at timestamptz NOT NULL DEFAULT now(),
- CHECK (bucket = 'careers-cv-quarantine' OR (scan_status = 'clean' AND released_at IS NOT NULL))
+ CHECK (bucket = 'careers-cv-quarantine' OR (scan_status = 'clean' AND released_at IS NOT NULL)),
+ CHECK (released_at IS NULL OR scan_status = 'clean'),
+ CHECK (backed_up_at IS NULL OR scan_status = 'clean')
+);
+
+-- Single-use CV download grants. Creating one is the logged authorization; using it is the logged delivery.
+-- A grant can only exist for a clean, released, undeleted file (enforced by trigger, also against the service).
+CREATE TABLE public.careers_download_grants (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ document_id uuid NOT NULL REFERENCES public.careers_application_documents(id),
+ application_id uuid NOT NULL REFERENCES public.careers_applications(id),
+ actor_user_id uuid NOT NULL,
+ token_sha256 text NOT NULL UNIQUE CHECK (token_sha256 ~ '^[0-9a-f]{64}$'),
+ authorized_at timestamptz NOT NULL DEFAULT now(), expires_at timestamptz NOT NULL, used_at timestamptz
 );
 
 -- Consent ledger (append-only). A withdrawal is a new row; nothing is edited or removed.
@@ -184,7 +207,7 @@ CREATE TABLE public.careers_email_outbox (
  kind text NOT NULL CHECK (kind IN ('candidate_confirmation','team_notification')),
  language text NOT NULL DEFAULT 'en' CHECK (language IN ('en','es')),
  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','sending','sent','delivered','bounced','failed','dead')),
- attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+ attempts integer NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 12),             -- hard ceiling: no endless retry loop
  next_attempt_at timestamptz NOT NULL DEFAULT now(), locked_until timestamptz,
  provider_message_id text CHECK (char_length(provider_message_id) <= 200),
  last_error_code text CHECK (char_length(last_error_code) <= 100),
@@ -211,11 +234,23 @@ CREATE TABLE public.careers_upload_intents (
  consumed_at timestamptz, removed_at timestamptz
 );
 
+-- Run register for scheduled processes: at most one running instance per process, with history for monitoring.
+CREATE TABLE public.careers_job_runs (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ job text NOT NULL CHECK (job IN ('email_retry','scan_retry','upload_cleanup','limits_purge','retention_check','cv_backup','backup_verify')),
+ status text NOT NULL DEFAULT 'running' CHECK (status IN ('running','succeeded','failed','abandoned')),
+ started_at timestamptz NOT NULL DEFAULT now(), lock_expires_at timestamptz NOT NULL, finished_at timestamptz,
+ processed integer NOT NULL DEFAULT 0 CHECK (processed >= 0), failed integer NOT NULL DEFAULT 0 CHECK (failed >= 0),
+ error_code text CHECK (char_length(error_code) <= 100),
+ CHECK ((status = 'running') = (finished_at IS NULL))
+);
+CREATE UNIQUE INDEX careers_job_runs_one_running_idx ON public.careers_job_runs (job) WHERE finished_at IS NULL;
+
 -- 4. Privileges: nothing for anonymous visitors; staff get only what the matrix allows; functions use service_role.
 DO $$ DECLARE t text; BEGIN
  FOREACH t IN ARRAY ARRAY['careers_privacy_notices','careers_retention_settings','careers_candidates','careers_applications',
   'careers_application_documents','careers_consents','careers_application_notes','careers_application_events','careers_data_requests',
-  'careers_erasure_log','careers_email_outbox','careers_apply_limits','careers_upload_intents'] LOOP
+  'careers_erasure_log','careers_email_outbox','careers_apply_limits','careers_upload_intents','careers_download_grants','careers_job_runs'] LOOP
   EXECUTE format('REVOKE ALL ON public.%I FROM PUBLIC, anon, authenticated', t);
   EXECUTE format('GRANT ALL ON public.%I TO service_role', t);
   EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t);
@@ -243,6 +278,8 @@ GRANT SELECT, INSERT ON public.careers_data_requests TO authenticated;
 GRANT UPDATE (status, due_at, outcome_note) ON public.careers_data_requests TO authenticated;
 GRANT SELECT ON public.careers_erasure_log TO authenticated;
 GRANT SELECT (id, application_id, kind, status, attempts, sent_at, delivered_at, last_error_code, created_at) ON public.careers_email_outbox TO authenticated;
+GRANT SELECT (id, document_id, application_id, actor_user_id, authorized_at, used_at) ON public.careers_download_grants TO authenticated;
+GRANT SELECT ON public.careers_job_runs TO authenticated;
 GRANT INSERT ON public.careers_application_events TO sync_careers_app_audit_writer;
 -- careers_apply_limits and careers_upload_intents: no staff or visitor access at all.
 
@@ -267,6 +304,8 @@ CREATE POLICY careers_requests_add ON public.careers_data_requests FOR INSERT TO
 CREATE POLICY careers_requests_edit ON public.careers_data_requests FOR UPDATE TO authenticated USING (public.careers_role() = 'admin') WITH CHECK (public.careers_role() = 'admin');
 CREATE POLICY careers_erasure_read ON public.careers_erasure_log FOR SELECT TO authenticated USING (public.careers_role() = 'admin');
 CREATE POLICY careers_outbox_read ON public.careers_email_outbox FOR SELECT TO authenticated USING (public.careers_role() IN ('admin','editor'));
+CREATE POLICY careers_grants_read ON public.careers_download_grants FOR SELECT TO authenticated USING (public.careers_role() = 'admin');
+CREATE POLICY careers_job_runs_read ON public.careers_job_runs FOR SELECT TO authenticated USING (public.careers_role() = 'admin');
 
 -- 6. Rules enforced in the database (run as the caller; cannot be bypassed from the browser).
 CREATE FUNCTION public.careers_validate_application() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$
@@ -364,6 +403,73 @@ BEGIN
  RAISE EXCEPTION 'careers_application_notes is append-only';
 END $$;
 
+-- Document rules that hold for everyone, including the service: a file's identity is permanent, a verdict is final,
+-- attempts only grow, and a file never moves back from the staff bucket to quarantine.
+CREATE FUNCTION public.careers_guard_document() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+ IF NEW.id IS DISTINCT FROM OLD.id OR NEW.application_id IS DISTINCT FROM OLD.application_id OR NEW.storage_path IS DISTINCT FROM OLD.storage_path
+    OR NEW.sha256 IS DISTINCT FROM OLD.sha256 OR NEW.size_bytes IS DISTINCT FROM OLD.size_bytes OR NEW.detected_type IS DISTINCT FROM OLD.detected_type
+    OR NEW.kind IS DISTINCT FROM OLD.kind OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+  RAISE EXCEPTION 'Document identity is permanent';
+ END IF;
+ IF NEW.scan_status IS DISTINCT FROM OLD.scan_status AND NOT (
+      (OLD.scan_status = 'pending' AND NEW.scan_status IN ('clean','infected','failed'))
+   OR (OLD.scan_status = 'failed' AND NEW.scan_status = 'pending')) THEN   -- a failed scan may only be queued again, never released
+  RAISE EXCEPTION 'A scan verdict is final';
+ END IF;
+ IF NEW.scan_attempts < OLD.scan_attempts THEN RAISE EXCEPTION 'Scan attempts cannot be reset'; END IF;
+ IF OLD.bucket = 'careers-cv' AND NEW.bucket <> 'careers-cv' THEN RAISE EXCEPTION 'A released document cannot return to quarantine'; END IF;
+ IF OLD.deleted_at IS NOT NULL AND NEW.deleted_at IS DISTINCT FROM OLD.deleted_at THEN RAISE EXCEPTION 'A deleted document stays deleted'; END IF;
+ RETURN NEW;
+END $$;
+
+-- Download grants: only for a clean, released, undeleted file; valid for at most 5 minutes; usable exactly once before expiry.
+CREATE FUNCTION public.careers_guard_download_grant() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+ IF TG_OP = 'INSERT' THEN
+  NEW.id = gen_random_uuid(); NEW.authorized_at = now(); NEW.used_at = NULL;
+  IF NEW.expires_at IS NULL OR NEW.expires_at <= now() OR NEW.expires_at > now() + interval '5 minutes' THEN RAISE EXCEPTION 'Invalid download grant lifetime'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.careers_application_documents AS d WHERE d.id = NEW.document_id AND d.application_id = NEW.application_id
+                 AND d.scan_status = 'clean' AND d.bucket = 'careers-cv' AND d.released_at IS NOT NULL AND d.deleted_at IS NULL) THEN
+   RAISE EXCEPTION 'Only a clean, released document can be downloaded';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.careers_admin_users AS u WHERE u.user_id = NEW.actor_user_id AND u.active) THEN
+   RAISE EXCEPTION 'Download grants are issued to active Careers staff only';
+  END IF;
+  RETURN NEW;
+ END IF;
+ IF NEW.id IS DISTINCT FROM OLD.id OR NEW.document_id IS DISTINCT FROM OLD.document_id OR NEW.application_id IS DISTINCT FROM OLD.application_id
+    OR NEW.actor_user_id IS DISTINCT FROM OLD.actor_user_id OR NEW.token_sha256 IS DISTINCT FROM OLD.token_sha256
+    OR NEW.authorized_at IS DISTINCT FROM OLD.authorized_at OR NEW.expires_at IS DISTINCT FROM OLD.expires_at THEN
+  RAISE EXCEPTION 'A download grant cannot be altered';
+ END IF;
+ IF OLD.used_at IS NOT NULL THEN RAISE EXCEPTION 'A download grant can be used once'; END IF;
+ IF OLD.expires_at <= now() THEN RAISE EXCEPTION 'This download grant has expired'; END IF;
+ NEW.used_at = now(); RETURN NEW;
+END $$;
+
+-- Scheduled-process lock. Returns a run id, or NULL when another instance of the same process is still running.
+-- A run that outlives its lock is marked abandoned, so a crash can never block the process for good.
+CREATE FUNCTION public.careers_job_start(p_job text, p_max_runtime interval) RETURNS uuid LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+DECLARE run uuid;
+BEGIN
+ IF p_max_runtime < interval '10 seconds' OR p_max_runtime > interval '1 hour' THEN RAISE EXCEPTION 'Invalid maximum runtime'; END IF;
+ UPDATE public.careers_job_runs SET status = 'abandoned', finished_at = now(), error_code = 'lock_expired' WHERE job = p_job AND finished_at IS NULL AND lock_expires_at < now();
+ DELETE FROM public.careers_job_runs WHERE finished_at < now() - interval '90 days';
+ INSERT INTO public.careers_job_runs (job, lock_expires_at) VALUES (p_job, now() + p_max_runtime)
+  ON CONFLICT (job) WHERE finished_at IS NULL DO NOTHING RETURNING id INTO run;
+ RETURN run;
+END $$;
+
+CREATE FUNCTION public.careers_job_finish(p_run uuid, p_succeeded boolean, p_processed integer, p_failed integer, p_error_code text) RETURNS boolean LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+DECLARE n integer;
+BEGIN
+ UPDATE public.careers_job_runs SET status = CASE WHEN p_succeeded THEN 'succeeded' ELSE 'failed' END, finished_at = now(),
+  processed = greatest(coalesce(p_processed, 0), 0), failed = greatest(coalesce(p_failed, 0), 0), error_code = left(p_error_code, 100)
+  WHERE id = p_run AND finished_at IS NULL;
+ GET DIAGNOSTICS n = ROW_COUNT; RETURN n = 1;
+END $$;
+
 -- Activity writer: records what happened (never personal values). Runs as the restricted owner.
 CREATE FUNCTION public.careers_app_audit() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
 DECLARE actor uuid := coalesce(nullif(pg_catalog.current_setting('request.jwt.claim.sub', true), ''), (nullif(pg_catalog.current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub'))::uuid;
@@ -382,9 +488,17 @@ BEGIN
   app = NEW.application_id;
   IF TG_OP = 'INSERT' THEN ev = 'document_received';
   ELSIF NEW.scan_status IS DISTINCT FROM OLD.scan_status THEN ev = 'document_scan_' || NEW.scan_status;
+  ELSIF NEW.released_at IS NOT NULL AND OLD.released_at IS NULL THEN ev = 'document_released';
   ELSIF NEW.deleted_at IS NOT NULL AND OLD.deleted_at IS NULL THEN ev = 'document_deleted';
   ELSE RETURN NEW; END IF;
   det = jsonb_build_object('document_id', NEW.id);
+ ELSIF TG_TABLE_NAME = 'careers_download_grants' THEN
+  -- The download function acts for a signed-in staff member; the verified staff id on the grant is the actor.
+  app = NEW.application_id; actor = NEW.actor_user_id;
+  IF TG_OP = 'INSERT' THEN ev = 'cv_download_authorized';
+  ELSIF NEW.used_at IS NOT NULL AND OLD.used_at IS NULL THEN ev = 'cv_download_started';
+  ELSE RETURN NEW; END IF;
+  det = jsonb_build_object('document_id', NEW.document_id, 'grant_id', NEW.id);
  ELSIF TG_TABLE_NAME = 'careers_candidates' THEN
   cand = NEW.id;
   IF TG_OP = 'INSERT' THEN ev = 'candidate_created'; det = jsonb_build_object('source', NEW.source);
@@ -420,9 +534,12 @@ CREATE FUNCTION public.careers_apply_limits_purge() RETURNS integer LANGUAGE plp
 DECLARE n integer; BEGIN DELETE FROM public.careers_apply_limits WHERE expires_at < now(); GET DIAGNOSTICS n = ROW_COUNT; RETURN n; END $$;
 
 REVOKE ALL ON FUNCTION public.careers_validate_application(), public.careers_validate_candidate(), public.careers_stamp_staff_row(),
- public.careers_block_change(), public.careers_guard_note(), public.careers_app_audit(), public.careers_apply_limit_hit(text, interval, integer), public.careers_apply_limits_purge()
+ public.careers_block_change(), public.careers_guard_note(), public.careers_guard_document(), public.careers_guard_download_grant(),
+ public.careers_app_audit(), public.careers_apply_limit_hit(text, interval, integer), public.careers_apply_limits_purge(),
+ public.careers_job_start(text, interval), public.careers_job_finish(uuid, boolean, integer, integer, text)
  FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.careers_apply_limit_hit(text, interval, integer), public.careers_apply_limits_purge() TO service_role;
+GRANT EXECUTE ON FUNCTION public.careers_apply_limit_hit(text, interval, integer), public.careers_apply_limits_purge(),
+ public.careers_job_start(text, interval), public.careers_job_finish(uuid, boolean, integer, integer, text) TO service_role;
 
 -- 7. Triggers.
 CREATE TRIGGER careers_validate_application BEFORE INSERT OR UPDATE ON public.careers_applications FOR EACH ROW EXECUTE FUNCTION public.careers_validate_application();
@@ -438,6 +555,9 @@ CREATE TRIGGER careers_consents_append_only BEFORE UPDATE OR DELETE ON public.ca
 CREATE TRIGGER careers_notices_append_only BEFORE UPDATE OR DELETE ON public.careers_privacy_notices FOR EACH ROW EXECUTE FUNCTION public.careers_block_change();
 CREATE TRIGGER careers_erasure_append_only BEFORE UPDATE OR DELETE ON public.careers_erasure_log FOR EACH ROW EXECUTE FUNCTION public.careers_block_change();
 CREATE TRIGGER careers_retention_single_row BEFORE DELETE ON public.careers_retention_settings FOR EACH ROW EXECUTE FUNCTION public.careers_block_change();
+CREATE TRIGGER careers_guard_document BEFORE UPDATE ON public.careers_application_documents FOR EACH ROW EXECUTE FUNCTION public.careers_guard_document();
+CREATE TRIGGER careers_guard_download_grant BEFORE INSERT OR UPDATE ON public.careers_download_grants FOR EACH ROW EXECUTE FUNCTION public.careers_guard_download_grant();
+CREATE TRIGGER careers_audit_download_grant AFTER INSERT OR UPDATE ON public.careers_download_grants FOR EACH ROW EXECUTE FUNCTION public.careers_app_audit();
 CREATE TRIGGER careers_audit_application AFTER INSERT OR UPDATE ON public.careers_applications FOR EACH ROW EXECUTE FUNCTION public.careers_app_audit();
 CREATE TRIGGER careers_audit_note AFTER INSERT ON public.careers_application_notes FOR EACH ROW EXECUTE FUNCTION public.careers_app_audit();
 CREATE TRIGGER careers_audit_consent AFTER INSERT ON public.careers_consents FOR EACH ROW EXECUTE FUNCTION public.careers_app_audit();
@@ -455,7 +575,11 @@ CREATE INDEX careers_applications_retention_idx ON public.careers_applications (
 CREATE INDEX careers_candidates_email_idx ON public.careers_candidates (email_normalized);
 CREATE INDEX careers_candidates_phone_idx ON public.careers_candidates (phone_normalized);
 CREATE INDEX careers_documents_application_idx ON public.careers_application_documents (application_id);
-CREATE INDEX careers_documents_pending_idx ON public.careers_application_documents (created_at) WHERE scan_status IN ('pending','failed') AND deleted_at IS NULL;
+CREATE UNIQUE INDEX careers_documents_one_cv_idx ON public.careers_application_documents (application_id) WHERE kind = 'cv' AND deleted_at IS NULL;
+CREATE INDEX careers_documents_pending_idx ON public.careers_application_documents (scan_next_attempt_at) WHERE scan_status = 'pending' AND deleted_at IS NULL;
+CREATE INDEX careers_documents_backup_idx ON public.careers_application_documents (released_at) WHERE scan_status = 'clean' AND backed_up_at IS NULL AND deleted_at IS NULL;
+CREATE INDEX careers_grants_document_idx ON public.careers_download_grants (document_id, authorized_at DESC);
+CREATE INDEX careers_job_runs_history_idx ON public.careers_job_runs (job, started_at DESC);
 CREATE INDEX careers_consents_application_idx ON public.careers_consents (application_id);
 CREATE INDEX careers_consents_candidate_idx ON public.careers_consents (candidate_id);
 CREATE INDEX careers_notes_application_idx ON public.careers_application_notes (application_id, created_at);
@@ -472,11 +596,13 @@ DO $$ DECLARE n integer; BEGIN
  SELECT count(*) INTO n FROM pg_catalog.pg_class AS c JOIN pg_catalog.pg_namespace AS s ON s.oid = c.relnamespace
   WHERE s.nspname = 'public' AND c.relkind = 'r' AND c.relrowsecurity AND c.relforcerowsecurity AND c.relname IN
   ('careers_privacy_notices','careers_retention_settings','careers_candidates','careers_applications','careers_application_documents','careers_consents',
-   'careers_application_notes','careers_application_events','careers_data_requests','careers_erasure_log','careers_email_outbox','careers_apply_limits','careers_upload_intents');
- IF n <> 13 THEN RAISE EXCEPTION 'Expected 13 new tables with forced row security, found %', n; END IF;
+   'careers_application_notes','careers_application_events','careers_data_requests','careers_erasure_log','careers_email_outbox','careers_apply_limits','careers_upload_intents',
+   'careers_download_grants','careers_job_runs');
+ IF n <> 15 THEN RAISE EXCEPTION 'Expected 15 new tables with forced row security, found %', n; END IF;
  IF EXISTS (SELECT 1 FROM information_schema.role_table_grants WHERE table_schema = 'public' AND grantee IN ('anon','PUBLIC') AND table_name IN
   ('careers_privacy_notices','careers_retention_settings','careers_candidates','careers_applications','careers_application_documents','careers_consents',
-   'careers_application_notes','careers_application_events','careers_data_requests','careers_erasure_log','careers_email_outbox','careers_apply_limits','careers_upload_intents')) THEN
+   'careers_application_notes','careers_application_events','careers_data_requests','careers_erasure_log','careers_email_outbox','careers_apply_limits','careers_upload_intents',
+   'careers_download_grants','careers_job_runs')) THEN
   RAISE EXCEPTION 'Anonymous privilege found on a candidate table';
  END IF;
  IF EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members AS m JOIN pg_catalog.pg_roles AS r ON r.oid = m.roleid WHERE r.rolname = 'sync_careers_app_audit_writer' AND (m.set_option OR m.inherit_option)) THEN
@@ -484,6 +610,19 @@ DO $$ DECLARE n integer; BEGIN
  END IF;
  IF (SELECT pg_catalog.pg_get_userbyid(p.proowner) FROM pg_catalog.pg_proc AS p WHERE p.oid = 'public.careers_app_audit()'::regprocedure) <> 'sync_careers_app_audit_writer' THEN
   RAISE EXCEPTION 'Unexpected owner for the activity writer';
+ END IF;
+ -- Hosted default privileges would otherwise leave these open: prove nothing is callable or readable anonymously.
+ IF EXISTS (SELECT 1 FROM pg_catalog.pg_proc AS p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN
+   ('careers_actor','careers_validate_application','careers_validate_candidate','careers_stamp_staff_row','careers_block_change','careers_guard_note',
+    'careers_guard_document','careers_guard_download_grant','careers_app_audit','careers_apply_limit_hit','careers_apply_limits_purge','careers_job_start','careers_job_finish')
+   AND (pg_catalog.has_function_privilege('anon', p.oid, 'EXECUTE') OR pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE'))) THEN
+  RAISE EXCEPTION 'Anonymous execute privilege found on a candidate function';
+ END IF;
+ IF EXISTS (SELECT 1 FROM information_schema.column_privileges WHERE table_schema = 'public' AND grantee IN ('anon','PUBLIC') AND table_name IN
+  ('careers_privacy_notices','careers_retention_settings','careers_candidates','careers_applications','careers_application_documents','careers_consents',
+   'careers_application_notes','careers_application_events','careers_data_requests','careers_erasure_log','careers_email_outbox','careers_apply_limits','careers_upload_intents',
+   'careers_download_grants','careers_job_runs')) THEN
+  RAISE EXCEPTION 'Anonymous column privilege found on a candidate table';
  END IF;
 END $$;
 COMMIT;
