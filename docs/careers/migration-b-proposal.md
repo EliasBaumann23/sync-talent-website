@@ -202,3 +202,25 @@ Cleanup: the four `rehearsal-b-*@example.invalid` accounts were each confirmed b
 Public access with the publishable key: vacancy feed HTTP 200 (empty list, as before); seven private tables refused (401); the switch function does not exist (404). The public Careers page loads.
 
 Additional expenditure: USD 0. Permanent Migration B and the editor adjustment are not started and wait for explicit authorization.
+
+## 11. Permanent execution and editor adjustment (17 Dec 2026, authorized by Elias)
+
+Pre-checks (read-only): fingerprint `31ee9763f50ef95cc8e39f4b793cd317 (586 lines)`, vacancy checksum `d298c7094a4ea8024297754a52a64c36`, Migration B objects absent, no rehearsal accounts or records, migration body contained verbatim in the rehearsed script. All as required.
+
+Execution: once, through the migration tool, as the reviewed file (one `BEGIN` … `COMMIT`, end-state assertions silent). Recorded as `supabase/migrations/20261217215111_c9067d93-da69-4ee4-af08-de983aa3cc78.sql`, identical to the reviewed file except a missing final line break.
+
+| Post-check | Result |
+| --- | --- |
+| Fingerprint | `797c01db22ed77be5be29cf5815090b2 (590 lines)` — equal to the hosted rehearsal |
+| Replaced functions | `a6d64b09…`, `719db4e6…`, `46c05884…` as listed in the post-check file |
+| Column default / constraints / switch | `native` / 2 / returns false; callable by signed-in staff and the service only |
+| Existing vacancy | `external`, still draft; checksum `d298c709…` unchanged; full record excluding the new field unchanged (`3b313f7a…` before and after); history unchanged (`2fb155ee…`) |
+| Counts, staff, accounts, roles, buckets, extensions | `1,2,0,1,1,0,0,0`; one administrator; 1 account; unchanged |
+
+Editor adjustment: Application method selector (Native default for new, saved value for existing); external address field shown and checked for https only for External; confirmation before a switch to Native removes an address; note that native applications are not available; Publish disabled for Native in the editor and not offered in the positions list; the preview hides an address for Native. Rules covered by two added unit tests (19 pass).
+
+Acceptance (portal driven in a browser plus direct database requests, fictional `acceptance-b-*` data, one temporary Admin and one temporary Editor): existing vacancy shows External; native draft created and edited; external draft created and edited; switching both ways including "Keep External"; `http://` address refused, `https://` saved; native publication refused by the interface and by the database; an address on a native vacancy refused by the database; Editor creates and edits drafts but cannot publish, change public salary or delete; public Careers page loads, feed HTTP 200 and empty. Not executed: an actual external publication with fictional data, because it would appear on the public site; that path is covered by the rehearsal.
+
+Cleanup: 4 fictional vacancies, their 7 history entries and the 2 temporary staff entries removed by privileged SQL (history entries cannot be removed any other way); both temporary accounts deleted. Final state identical to the post-check table above.
+
+Open: requirements A to E, including 06, 20, 30, 39 and B17. Native applications remain off. Additional expenditure USD 0.

@@ -55,7 +55,7 @@ The hosted rollback rehearsal ran as one transaction in one database session. Fo
 
 None of the four concerns a rule that behaved differently on hosted in any executed part. The remaining risk is that row locking under real concurrency differs from the isolated database, which is unlikely on the same PostgreSQL version but unproven. No real candidate data is permitted before these are closed (launch gate).
 
-## E. Requirements carried by Migration B (proposed 17 Dec 2026, not executed)
+## E. Requirements carried by Migration B (executed permanently 17 Dec 2026)
 
 Sections A to D remain open and unchanged. Migration B adds:
 
@@ -70,3 +70,5 @@ Sections A to D remain open and unchanged. Migration B adds:
 
 
 Hosted rehearsal of Migration B, 17 Dec 2026: 77 groups, 72 passed, 4 partial (06, 20, 30, B17), 1 not executed (39), 0 failed; rolled back and verified (see `migration-b-proposal.md`, section 10). Every requirement in sections A to E stays open and is carried forward unchanged; the limitations 06, 20, 30, 39 and B17 must be closed before any real candidate data.
+
+Permanent Migration B and the editor adjustment are done (17 Dec 2026); the editor row above is closed. Everything else in sections A to E remains open.
