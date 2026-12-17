@@ -1,6 +1,6 @@
 # Project Atlas — infrastructure cost register
 
-Last updated 17 Dec 2026. Annual ceiling set by Elias: MXN 200,000 (a maximum, not a target). List prices are the providers' published prices as read on 17 Dec 2026, before taxes and currency conversion. Nothing in sections 3 to 5 is approved or active. Every paid service, upgrade or billing activation needs Elias's explicit approval.
+Last updated 17 Dec 2026. Annual ceiling set by Elias: MXN 200,000 (a maximum, not a target). List prices are the providers' published prices as read on 17 Dec 2026, before taxes and currency conversion. Nothing in sections 3 to 5 is approved or active. Migration A revision 4 was executed on 17 Dec 2026 at an actual additional cost of USD 0 (authorized: USD 0); the project remains on Supabase Free. Every paid service, upgrade or billing activation needs Elias's explicit approval.
 
 ## 1. Existing costs
 
