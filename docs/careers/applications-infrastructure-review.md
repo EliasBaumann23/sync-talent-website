@@ -2,7 +2,9 @@
 
 17 Dec 2026. Companion to `candidate-applications-proposal.md` (revision 3). **Nothing here has been subscribed to, configured or activated.** Facts are taken from each provider's own published pages, read today and linked; I have not tested any of these services, because that needs accounts only Elias can open. This is a technical review, not legal advice.
 
-## A. attachmentAV — technical and data-processing review
+## A. attachmentAV — technical and data-processing review (deferred)
+
+Status after Elias's decision of 17 Dec 2026 (third round): **not activated, no trial, no subscription.** The launch proposal uses PDF-only intake with strict inspection instead (proposal section 4; alternatives in A2 below). This review is kept for a later integration.
 
 Provider: widdix GmbH, Lichtenwald, Germany. Engine: Sophos.
 
@@ -28,7 +30,36 @@ Open points for you and counsel:
 1. Region. Europe is the default and involves no transfer under the provider's own agreement; the United States or Canada are closer to Mexico. Which is appropriate for candidates in Mexico under Mexican data-protection law is a legal question I cannot answer.
 2. The agreement is the provider's standard text; it is accepted by ordering, not negotiated.
 3. The terms are offered to businesses only; the subscribing entity should be the company.
-4. Live verification still to do in the trial: verdicts for a clean PDF, a clean DOCX, the harmless standard test file, an oversized file, an expired link, and behaviour at the rate limit.
+4. Live verification still to do in the trial: verdicts for a clean PDF, the harmless standard test file, an oversized file, an expired link, and behaviour at the rate limit.
+
+## A2. Lower-cost private scanning alternatives (read 17 Dec 2026; none tested, none activated)
+
+### Threatless (hosted)
+
+| Point | Finding | Source |
+| --- | --- | --- |
+| Engine | ClamAV, file streamed in memory | [Privacy docs](https://trythreatless.com/docs/core-features/privacy) |
+| Price | Free: 5 scans per clock hour. Starter USD 15/month: 50 an hour. Limits are hourly, not monthly; above the limit requests are refused until the next hour | [Pricing](https://trythreatless.com/pricing) |
+| File size | 10 MB, equal to our limit | [Pricing](https://trythreatless.com/pricing) |
+| Retention | File contents not stored after the verdict. Kept on the account: filename, verdict, size, duration, time. We would send a random name | [Privacy policy](https://trythreatless.com/privacy) |
+| Data-processing addendum | Published; acts as processor for file contents; sub-processor list only on request | [DPA](https://trythreatless.com/dpa) |
+| Operator | The legal notice and privacy policy state that the operating company's registration details are still to be completed | [Legal notice](https://trythreatless.com/legal) |
+| Hosting location | Not stated ("may be hosted or accessed from more than one country") | [Privacy policy](https://trythreatless.com/privacy) |
+| What "clean" means | No known ClamAV signature matched; expressly not a warranty | [Terms](https://trythreatless.com/terms) |
+| Self-hosting | Docker images provided; then signatures, database and compliance are ours | [Terms](https://trythreatless.com/terms) |
+
+View: the free plan covers the volume, but candidate CVs are personal data and the contracting party cannot currently be identified from its own published notice. Not recommended for real candidate data until that is resolved. Usable for development with fictional files.
+
+### ClamAV run privately
+
+- Open source, no licence fee. The project's documentation recommends at least 3 GiB of memory (4 GiB preferred), because loading the signatures alone takes more than 1.2 GiB ([ClamAV documentation](https://docs.clamav.net/manual/Installing/Docker.html)). It therefore cannot run inside a Supabase Edge Function (256 MB).
+- On demand (for example Google Cloud Run, started per scan and stopped afterwards): the published free allowance is 180,000 processor-seconds, 360,000 GiB-seconds of memory and 2 million requests a month ([Cloud Run pricing](https://cloud.google.com/run/pricing)). A scan that takes about a minute at 4 GiB uses about 240 GiB-seconds, so a few hundred scans a year stay far inside it. Expected fee USD 0; a billing account is required. Not tested. Needs: a Google Cloud account, a container image rebuilt periodically, a shared secret between `careers-scan` and the scanner, and a region choice. CVs do not leave your own accounts.
+- Always-on small server: roughly USD 5 to 15 a month for 4 GB of memory, plus patching and monitoring. Not proportionate for two users.
+- Limitation in every form: signature-based; generally regarded as weaker on malicious documents than commercial engines (my assessment, not measured here).
+
+### Guidance used
+
+OWASP's file-upload guidance asks for an allowlist of types, size limits, storage away from the site, scanning with antivirus or a sandbox "if available", and removal of active PDF content (JavaScript, launch actions, embedded files) before others open the file ([OWASP File Upload Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html)). The launch proposal meets the last point by refusing such files rather than rewriting them.
 
 ## B. Cloudflare R2 — independent CV backup
 
@@ -132,8 +163,9 @@ Choice to confirm: Resend recommends sending from a subdomain (for example `noti
 | Service | Monthly |
 | --- | --- |
 | Supabase Pro (from launch) | from USD 25 |
-| attachmentAV Medium | EUR 49 (EUR 539 if paid yearly) |
+| Malware protection at launch (strict PDF inspection) | USD 0 |
+| attachmentAV Medium (deferred, only if added later) | EUR 49 |
 | Resend | USD 0 up to 3,000 emails |
 | Cloudflare R2 | USD 0 expected |
 | Cloudflare Turnstile | USD 0 |
-| Total | about USD 25 + EUR 49 |
+| Total at launch | about USD 25 |

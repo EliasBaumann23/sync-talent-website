@@ -220,11 +220,14 @@ class Applications(unittest.TestCase):
         for st in ['pending', 'infected', 'failed']:
             self.fails(f"update public.careers_application_documents set bucket='careers-cv', scan_status='{st}', released_at=now() where id='{doc}'", 'service_role', '', 'violates check constraint')
         self.fails(f"update public.careers_application_documents set bucket='careers-cv', scan_status='clean' where id='{doc}'", 'service_role', '', 'violates check constraint')
-        svc(f"update public.careers_application_documents set scan_status='clean', scanned_at=now() where id='{doc}'")
+        self.fails(f"update public.careers_application_documents set scan_status='clean', scanned_at=now() where id='{doc}'", 'service_role', '', 'violates check constraint')  # a release must name its check
+        svc(f"update public.careers_application_documents set scan_status='clean', scan_engine='pdf-structure-v1', scanned_at=now() where id='{doc}'")
         svc(f"update public.careers_application_documents set bucket='careers-cv', released_at=now() where id='{doc}'")
         self.fails(f"insert into public.careers_application_documents(application_id,storage_path,original_filename,detected_type,size_bytes,sha256) values('{app}','{path[:-1]}4','big.pdf','pdf',10485761,repeat('d',64))", 'service_role', '', 'violates check constraint')
         self.fails(f"insert into public.careers_application_documents(application_id,storage_path,original_filename,detected_type,size_bytes,sha256) values('{app}','cv/ana-ficticia.pdf','cv.pdf','pdf',10,repeat('d',64))", 'service_role', '', 'violates check constraint')
         self.fails(f"insert into public.careers_application_documents(application_id,storage_path,original_filename,detected_type,size_bytes,sha256) values('{app}','{path[:-1]}5','cv.exe','exe',10,repeat('d',64))", 'service_role', '', 'violates check constraint')
+        self.fails(f"insert into public.careers_application_documents(application_id,storage_path,original_filename,detected_type,size_bytes,sha256) values('{app}','{path[:-1]}6','cv.docx','docx',10,repeat('d',64))", 'service_role', '', 'violates check constraint')  # PDF only
+        self.fails(f"update public.careers_application_documents set scan_engine='other' where id='{doc}'", 'service_role', '', 'A scan verdict is final')
         self.assertEqual(svc(f"select string_agg(event_type, ',' order by created_at, event_type) from public.careers_application_events where application_id='{app}' and event_type like 'document_%'"), 'document_received,document_scan_clean,document_released')
 
     # request limiting ---------------------------------------------------------------------------
@@ -294,7 +297,7 @@ class Applications(unittest.TestCase):
 
     def released(self, n):
         app, _ = self.application(); doc = self.document(app, n)
-        svc(f"update public.careers_application_documents set scan_status='clean', scanned_at=now() where id='{doc}'")
+        svc(f"update public.careers_application_documents set scan_status='clean', scan_engine='pdf-structure-v1', scanned_at=now() where id='{doc}'")
         svc(f"update public.careers_application_documents set bucket='careers-cv', released_at=now() where id='{doc}'")
         return app, doc
 
@@ -331,7 +334,7 @@ class Applications(unittest.TestCase):
         svc(f"update public.careers_application_documents set scan_status='failed' where id='{doc}'")
         self.fails(grant(doc, app, ADMIN, '1'), 'service_role', '', 'Only a clean, released document')
         svc(f"update public.careers_application_documents set scan_status='pending' where id='{doc}'")
-        svc(f"update public.careers_application_documents set scan_status='clean' where id='{doc}'")
+        svc(f"update public.careers_application_documents set scan_status='clean', scan_engine='pdf-structure-v1' where id='{doc}'")
         self.fails(grant(doc, app, ADMIN, '1'), 'service_role', '', 'Only a clean, released document')
         app2, doc2 = self.released(5)
         self.fails(grant(doc2, app, EDITOR, '2'), 'service_role', '', 'Only a clean, released document')       # wrong application

@@ -1,5 +1,8 @@
 -- PROPOSAL ONLY — DO NOT RUN WITHOUT ELIAS'S EXPLICIT APPROVAL OF THIS SQL.
--- Candidate applications, Migration A, revision 2 (17 Dec 2026): additive structure only.
+-- Candidate applications, Migration A, revision 3 (17 Dec 2026): additive structure only.
+-- Revision 3 changes exactly three things in the document rules, following Elias's decision to launch with PDF only and no paid
+-- scanner: (1) only PDF documents can be recorded; (2) a clean verdict must name the check that produced it; (3) that name cannot
+-- change afterwards. No scanning provider is named anywhere in this schema.
 -- Creates 15 new careers_* tables, 1 restricted NOLOGIN role, 13 functions and their triggers.
 -- Revision 2 adds, following Elias's decisions of 17 Dec 2026: bounded scan and email retries, scan state rules that even the
 -- service cannot break, single-use logged CV download grants (authorization and delivery recorded separately), backup markers,
@@ -114,7 +117,7 @@ CREATE TABLE public.careers_application_documents (
  bucket text NOT NULL DEFAULT 'careers-cv-quarantine' CHECK (bucket IN ('careers-cv-quarantine','careers-cv')),
  storage_path text NOT NULL UNIQUE CHECK (storage_path ~ '^[0-9a-f-]{36}/[0-9a-f-]{36}$'),
  original_filename text NOT NULL CHECK (char_length(original_filename) BETWEEN 1 AND 255),
- detected_type text NOT NULL CHECK (detected_type IN ('pdf','docx')),
+ detected_type text NOT NULL CHECK (detected_type IN ('pdf')),   -- PDF only at launch; another format needs a new, separately approved migration
  size_bytes integer NOT NULL CHECK (size_bytes BETWEEN 1 AND 10485760),
  sha256 text NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
  scan_status text NOT NULL DEFAULT 'pending' CHECK (scan_status IN ('pending','clean','infected','failed')),
@@ -128,6 +131,7 @@ CREATE TABLE public.careers_application_documents (
  created_at timestamptz NOT NULL DEFAULT now(),
  CHECK (bucket = 'careers-cv-quarantine' OR (scan_status = 'clean' AND released_at IS NOT NULL)),
  CHECK (released_at IS NULL OR scan_status = 'clean'),
+ CHECK (scan_status <> 'clean' OR scan_engine IS NOT NULL),   -- every release records which check cleared the file
  CHECK (backed_up_at IS NULL OR scan_status = 'clean')
 );
 
@@ -417,6 +421,7 @@ BEGIN
    OR (OLD.scan_status = 'failed' AND NEW.scan_status = 'pending')) THEN   -- a failed scan may only be queued again, never released
   RAISE EXCEPTION 'A scan verdict is final';
  END IF;
+ IF OLD.scan_status = 'clean' AND NEW.scan_engine IS DISTINCT FROM OLD.scan_engine THEN RAISE EXCEPTION 'A scan verdict is final'; END IF;
  IF NEW.scan_attempts < OLD.scan_attempts THEN RAISE EXCEPTION 'Scan attempts cannot be reset'; END IF;
  IF OLD.bucket = 'careers-cv' AND NEW.bucket <> 'careers-cv' THEN RAISE EXCEPTION 'A released document cannot return to quarantine'; END IF;
  IF OLD.deleted_at IS NOT NULL AND NEW.deleted_at IS DISTINCT FROM OLD.deleted_at THEN RAISE EXCEPTION 'A deleted document stays deleted'; END IF;

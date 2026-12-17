@@ -29,11 +29,12 @@
 - [x] Proposal revisions 1–2 written; revision 2 approved in principle by Elias (17 Dec 2026).
 - [x] Proposal revision 3 with his second-round decisions (attachmentAV, Resend addresses, Cloudflare R2, schedule frequencies): docs/careers/candidate-applications-proposal.md.
 - [x] Provider reviews and setup instructions: docs/careers/applications-infrastructure-review.md.
-- [x] Migration A revision 2 (15 tables, 13 functions) drafted for review; tested only in the hosted-like isolated database (non-superuser, hosted default privileges): 32 new + 12 earlier tests pass; existing objects fingerprint-identical. Reproduce with tests/careers/bootstrap_local_db.sh.
+- [x] Proposal revision 4: malware protection revised for a PDF-only launch without a paid scanner (section 4; alternatives in the infrastructure review, A2).
+- [x] Migration A revision 3 (15 tables, 13 functions; PDF only, clean verdict must name its check) drafted for review; tested only in the hosted-like isolated database (non-superuser, hosted default privileges): 32 new + 12 earlier tests pass; existing objects fingerprint-identical. Reproduce with tests/careers/bootstrap_local_db.sh.
 - [x] Hosted read-only pre-flight done (nothing written).
 - [x] Scheduler configuration drafted for separate approval: docs/careers/proposed-applications-migration-c-schedules.sql (untested; needs the functions).
 - [ ] Execute Migration A — waits for Elias's review and explicit approval of the SQL. First a hosted transactional rehearsal that is rolled back, then the real run, then post-execution checks.
-- [ ] Open decisions from Elias: scanner region and terms, Resend US processing and sender domain choice, R2 jurisdiction and optional table export, final bilingual privacy notice and legal review.
-- [ ] External accounts only Elias can open: attachmentAV, Resend (+ DNS records at GoDaddy), Google Workspace mailboxes, Cloudflare R2 and Turnstile; Supabase Pro before launch. None opened.
+- [ ] Open decisions from Elias: whether strict PDF inspection alone may release a CV at launch (asked 17 Dec 2026), Resend US processing and sender domain choice, R2 jurisdiction and optional table export, final bilingual privacy notice and legal review.
+- [ ] External accounts only Elias can open: Resend (+ DNS records at GoDaddy), Google Workspace mailboxes, Cloudflare R2 and Turnstile; Supabase Pro before launch. None opened.
 - [ ] After Migration A: Migration B (application method on positions), buckets, functions, portal section, Migration C. None started.
 - [ ] LAUNCH GATE: no real candidate data until privacy notice, malware protection, backup strategy and end-to-end security tests are approved; upgrade Supabase to Pro first.

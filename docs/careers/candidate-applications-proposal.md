@@ -1,8 +1,8 @@
-# Native candidate applications — technical proposal, revision 3
+# Native candidate applications — technical proposal, revision 4
 
-Status (17 Dec 2026): revision 2 approved in principle by Elias; this revision records his decisions of the same day. **Nothing has been executed, subscribed to, configured or deployed.** Migration A (revision 2) is drafted for his review in `docs/careers/proposed-applications-migration-a.sql` and has only ever run in an isolated local test database with fictional data. The only contact with the hosted Supabase project was one read-only check (section 14).
+Status (17 Dec 2026): revision 2 approved in principle by Elias; revision 3 recorded his second-round decisions; revision 4 revises malware protection (section 4) after his third-round decision to launch with PDF only and without a paid scanner. **Nothing has been executed, subscribed to, configured or deployed.** Migration A (revision 3) is drafted for his review in `docs/careers/proposed-applications-migration-a.sql` and has only ever run in an isolated local test database with fictional data. The only contact with the hosted Supabase project was one read-only check (section 14).
 
-Companion documents: `docs/careers/applications-infrastructure-review.md` (attachmentAV review, Cloudflare R2 backup design, Resend setup instructions) and `docs/careers/proposed-applications-migration-c-schedules.sql` (scheduler draft, for separate approval).
+Companion documents: `docs/careers/applications-infrastructure-review.md` (scanner options and attachmentAV review, Cloudflare R2 backup design, Resend setup instructions) and `docs/careers/proposed-applications-migration-c-schedules.sql` (scheduler draft, for separate approval).
 
 Launch gate: no real candidate data until the bilingual privacy notice, malware protection, backup strategy and end-to-end security tests are approved, and Supabase is on Pro.
 
@@ -12,11 +12,19 @@ Supabase Edge Functions; Supabase Free for development and fictional-data testin
 
 Decided 17 Dec 2026 (second round):
 - Migration A: scope accepted; Elias reviews the complete SQL before authorizing execution.
-- Scanner: attachmentAV preferred, subject to technical and contractual verification; no subscription without approval.
+- Scanner (superseded by the third round below): attachmentAV preferred, subject to technical and contractual verification; no subscription without approval.
 - Email: Resend preferred, subject to legal review. Team notifications to `careers@sync-talent.io`; sender `SYNC TALENT Careers <notifications@sync-talent.io>`; reply-to `careers@sync-talent.io`; all three configurable.
 - Backups: Cloudflare R2 preferred; daily, encrypted, private, 35-day retention, restricted credentials, weekly integrity check, recovery drill before launch and every six months.
 - Schedules: email and scan retries every 15 minutes; upload cleanup hourly; limit-record cleanup, retention check and CV backup daily; backup integrity weekly.
 - No migration, paid subscription, external-service change or deployment without explicit approval.
+
+Decided 17 Dec 2026 (third round, malware protection):
+- CV uploads restricted to PDF at launch; 10 MB limit and strict server-side validation kept.
+- attachmentAV and any other paid scanner: not activated. Affordable private alternatives evaluated in section 4.
+- Quarantine and scanning architecture preserved for later integration; quarantine safeguards not weakened without explicit approval.
+- Private storage, access controls, download logging, Turnstile and request limiting unchanged.
+- The scanner decision does not hold up Migration A, because the database names no provider.
+- All other approved decisions unchanged.
 
 ## 1. Functional architecture
 
@@ -26,11 +34,11 @@ Browser (Netlify site, unchanged)                    Supabase project
   1 start  ── bot token, vacancy, fields ──────────▶ careers-apply (start)
                                                       verify Turnstile, limits, vacancy active + unexpired
   ◀── one-time upload address for ONE random path ──  reserve upload (careers_upload_intents)
-  2 upload CV directly ───────────────────────────▶  bucket careers-cv-quarantine (private, 10 MB, PDF/DOCX)
+  2 upload CV directly ───────────────────────────▶  bucket careers-cv-quarantine (private, 10 MB, PDF only)
   3 submit ── reservation id + idempotency key ────▶ careers-apply (submit)
                                                       check file size + signature, write records in one transaction,
                                                       queue 2 emails, return reference only
-                                                     careers-scan      quarantine -> scanner -> careers-cv (clean only)
+                                                     careers-scan      quarantine -> check -> careers-cv (clean only)
                                                      careers-email     send queue, retries, delivery status
                                                      careers-housekeeping  cleanup, retention review list, backups
 Portal /admin/applications ── staff session ───────▶ tables through row security (read, notes, status)
@@ -42,7 +50,7 @@ The site never holds a privileged key; every privileged step runs inside Supabas
 ## 2. Candidate application workflow
 
 1. Vacancy page shows "Apply" for native positions or the existing external link.
-2. `/careers/:slug/apply` (EN/ES). Fields: first name, last name, email, phone, current location, current or most recent position, LinkedIn (optional), CV (PDF or DOCX, max 10 MB), comments (optional), required privacy-notice acknowledgment and recruitment consent, separate optional talent-pool consent (unticked).
+2. `/careers/:slug/apply` (EN/ES). Fields: first name, last name, email, phone, current location, current or most recent position, LinkedIn (optional), CV (PDF only, max 10 MB), comments (optional), required privacy-notice acknowledgment and recruitment consent, separate optional talent-pool consent (unticked).
 3. Submission succeeds once the records are committed. The candidate sees the confirmation page and reference (`APP-2026-XXXXXXXXXX`, random) regardless of what happens to the emails or the scan afterwards.
 4. The response is identical whether or not the email is already known. A repeat submission receives its own new reference, so nothing about earlier applications is revealed.
 5. Staff see the application immediately; the CV shows "being checked" until it passes scanning.
@@ -60,23 +68,92 @@ The site never holds a privileged key; every privileged step runs inside Supabas
 - Expired limit records are purged by `careers_apply_limits_purge` (tested), scheduled daily.
 - Honest limitation: a determined distributed attacker can still consume the daily ceiling, which would temporarily stop new applications rather than fill storage. That is the intended failure mode.
 
-## 4. Malware protection
+## 4. Malware protection (revised 17 Dec 2026: proportionate launch without a paid scanner)
 
-Flow: every CV lands in `careers-cv-quarantine`. Neither bucket has any policy for visitors or staff. `careers-scan` re-checks the file signature, rejects macro-enabled or mismatched files, asks attachmentAV for a verdict, and only on `clean` copies the file to `careers-cv` and marks it released.
+Context: two internal users, about 20 searches a year. The server never opens or runs a CV; the risk is to the two people who open it, and to clients who receive a CV forwarded by them.
 
-Access stays blocked unless a scan succeeds. This is enforced in the database, not only in the function (all tested):
-- A file can be recorded in the staff bucket only with status clean and a release date.
-- A verdict is final: infected or clean can never change; a failed scan can only be queued again, never released.
-- A download grant can only be created for a clean, released, undeleted file, even by the service.
-- Staff have no write access to document records and cannot see paths or hashes.
+### 4.1 What does not change
 
-Retry and escalation:
-- Scanner unreachable, slow, over quota, or answering "no result": the application stays valid, the CV stays in quarantine as pending.
-- Automatic retries every 15 minutes at first, then with growing gaps (15 min, 30 min, 1 h, 2 h, 4 h, 8 h): six attempts over about 16 hours.
-- After the sixth attempt the status becomes failed, the file stays blocked, the Admin sees an alert in the portal and `careers@` receives a notification with the reference only. An Admin can order one more scan; the database refuses more than 12 attempts in total for any file, so no loop can run unbounded.
-- Infected: status infected, file deleted from quarantine, staff see "document rejected". Never downloadable.
+- Every CV lands in `careers-cv-quarantine`. Neither bucket has any policy for visitors or staff.
+- A file reaches the staff bucket `careers-cv` only with the status clean and a release date. A verdict is final. A failed check can only be queued again, never released. A download needs a single-use logged grant, which can exist only for a clean, released, undeleted file. All of this is enforced in the database for everyone, including the service (tested).
+- Staff cannot write document records and cannot see paths or hashes.
+- Turnstile, request limiting, private storage, access controls and download logging are unchanged.
+- Bounded retries and escalation are unchanged: 15 min, 30 min, 1 h, 2 h, 4 h, 8 h; after the sixth attempt the status becomes failed, the file stays blocked and the Admin is alerted; never more than 12 attempts.
 
-Provider: attachmentAV (review in the companion document, section A). Public malware-analysis repositories remain excluded.
+### 4.2 What changes
+
+1. **PDF only.** The form, the function, both buckets (accepted type `application/pdf` only) and the database (Migration A revision 3 refuses any other type) accept PDF and nothing else, up to 10 MB. Allowing another format later needs a new migration and your approval.
+2. **No paid scanner at launch.** attachmentAV is not subscribed to. Its review is kept (companion document, section A) for later.
+3. **The step that decides "clean" is replaceable.** The database stores only the verdict and the name of the check that produced it; it names no provider. Migration A therefore does not depend on the scanner decision.
+4. **Every release records which check cleared the file**, and that record cannot be altered afterwards. If a scanner is added later, files released before it are identifiable and can be re-checked; a file found bad later is blocked by deleting it, which the database makes irreversible.
+
+### 4.3 Proposed check at launch: strict PDF inspection (needs your explicit approval, see 4.6)
+
+`careers-scan` would read the quarantined file and release it only if all of the following hold. Anything it cannot fully read is refused.
+
+| Check | Purpose |
+| --- | --- |
+| Extension `.pdf`, declared type `application/pdf`, 1 byte to 10 MB | Basic allowlist |
+| File begins with the PDF header at the first byte and ends with the PDF end marker | Blocks renamed files and files that are valid in two formats at once |
+| The whole file can be read by a strict PDF reader, including compressed internal sections and disguised names | Active content cannot hide in parts a simple text search would miss |
+| Not password-protected or encrypted | Content that cannot be inspected is not accepted |
+| No JavaScript | The main carrier of malicious PDFs |
+| No automatic actions on opening or closing, other than going to a page | Prevents anything running when the file opens |
+| No commands that start programs, submit or import data, or open other files | Same |
+| No embedded files or attachments | A PDF can carry any other file inside it |
+| No XFA forms, multimedia, 3D or Flash content | Historic exploit carriers with no use in a CV |
+| At least one page, and a page limit (proposed 50, configurable) | Sanity check |
+
+Ordinary web links stay allowed (LinkedIn, portfolio).
+
+A refused file: status infected, deleted from quarantine, staff see "document rejected", and the candidate is told on the form, in English or Spanish, to save the CV as a standard PDF without password, attachments or forms and upload again. A CV with a fillable form or an attachment would be refused even if harmless; that is the accepted cost.
+
+Why refuse rather than repair: rewriting a candidate's PDF to strip content can damage the document and makes our own code process hostile input more deeply. Refusing is simpler and the candidate can export again. The OWASP file-upload guidance names exactly these constructs (JavaScript, launch actions, embedded files) as what extension and signature checks miss.
+
+Not yet proven: that a 10 MB PDF can be inspected within the Edge Function limits (256 MB memory, 2 seconds of processor time). This is measured in the build phase. If the inspection cannot finish, the file stays blocked; it is never released by default.
+
+### 4.4 Operating without a dedicated virus scanner: what that means
+
+| Risk | With strict PDF inspection only | With a signature scanner added |
+| --- | --- | --- |
+| PDF with scripts, auto-run actions, embedded files | Refused | Caught only if the specific file is already known to the scanner |
+| Renamed executable, Word macro file, two-formats-in-one file | Refused (PDF only, strict header) | Usually caught |
+| Known malicious PDF exploiting a flaw in the PDF reader through a malformed font or image | **Not detected** | Detected if a signature exists |
+| New, unknown exploit of the PDF reader | Not detected | Not detected either |
+| Link inside the CV leading to a harmful or phishing page | Not detected | Generally not detected either |
+| Independent second opinion; a "yes" to "are uploads virus-scanned?" in a client or audit questionnaire | No | Yes |
+| CV content sent to a third party | Never | Yes (attachmentAV, Threatless) or no (self-hosted) |
+
+Assessment: for PDF-only intake, the inspection removes the constructs most malicious PDFs depend on, which a signature scanner does not do. What is given up is detection of known reader exploits and the ability to state that files are virus-scanned. With two users on maintained devices this residual risk is modest, but it is not zero.
+
+Measures on the staff side that cover most of the gap at no cost (operating rules, not software I can enforce):
+- Read CVs in the browser, not in a desktop PDF program. The portal would show the CV in its own viewer, which draws the pages and runs nothing contained in the file. Opening it is logged like a download.
+- Keep the operating system's built-in protection switched on (Microsoft Defender on Windows, the built-in protection on macOS): it checks a downloaded file when it is saved or opened. That is signature scanning at the point of use.
+- Keep the browser and any PDF program updated; if Adobe Acrobat is used, switch off JavaScript in its settings.
+- Before forwarding a CV to a client, forward the copy from the portal, not one received by email.
+
+### 4.5 Private scanner alternatives (none activated; details in the companion document, section A2)
+
+| Option | Monthly fee | Engine | Who receives the CV | Operational effort | View |
+| --- | --- | --- | --- | --- | --- |
+| Strict PDF inspection only | USD 0 | Our own checks | Nobody | None | Proposed for launch |
+| Threatless, hosted, free plan | USD 0 (5 scans an hour); USD 15 for 50 an hour | ClamAV | Threatless | Low | Not for real candidate data today: its published legal notice does not yet name the operating company, and the hosting country is not stated |
+| ClamAV run privately, started on demand (for example Google Cloud Run) | Expected USD 0 at this volume (inside the free allowance); not tested | ClamAV | Nobody outside your own cloud account | Medium: a Google Cloud account with billing, a container to keep updated, about a minute's wait per scan | Best low-cost second layer if you want one |
+| ClamAV on a small always-on server | About USD 5 to 15 | ClamAV | Nobody | High: a server with at least 3 to 4 GB of memory to patch and monitor | Not proportionate |
+| attachmentAV | EUR 49 | Sophos | attachmentAV (Europe by default) | Low | Deferred; commercial engine |
+
+ClamAV is a signature engine: a clean result means only that no known signature matched. It is generally regarded as weaker on malicious documents than commercial engines (my assessment, not measured here), so it adds a second opinion rather than replacing the inspection. Public malware-analysis repositories remain excluded.
+
+### 4.6 Decision needed, and when to revisit
+
+Your earlier decision was that a CV stays quarantined until a scan succeeds. Treating the strict PDF inspection as that scan changes what "clean" means, so it needs your explicit approval. Until you give it, the design is unchanged: without a scanner, CVs stay blocked.
+
+Proposed points at which a signature scanner is added (each is a configuration step, no database change):
+- before any format other than PDF is accepted;
+- before historical CVs are imported (a one-month subscription would cover a bulk import);
+- if a client, auditor or counsel requires virus scanning;
+- if application volume grows well beyond the current scale;
+- after any security incident involving a candidate document.
 
 ## 5. Email processing
 
@@ -122,6 +199,8 @@ Rules enforced by triggers: applications can only be created by the application 
 
 Added in revision 2 of the SQL: scan verdicts are final and attempts only grow; one live CV per application; email and scan attempts capped at 12; download grants limited to clean, released files and active staff, valid at most 5 minutes and usable once; scheduled-process lock that releases itself if a run crashes.
 
+Changed in revision 3 of the SQL (four lines, nothing else): only `pdf` is accepted as a document type; a clean verdict must name the check that produced it; that name cannot change once the verdict is clean; header comment. The schema names no scanning provider. Tested: 32 + 12 tests pass on the hosted-like database, existing objects fingerprint-identical.
+
 Failure recovery and duplicates: the browser's idempotency key is unique on both the upload reservation and the application, so a double click or a retry cannot create two applications or two files. The application, document, consent rows and both email queue rows are written in one transaction; if it fails, nothing is recorded and the orphan file is removed by the hourly cleanup. If the file is missing or the wrong size at submission, the submission is refused.
 
 ## 7. Permission matrix (enforced in the database)
@@ -148,7 +227,7 @@ Failure recovery and duplicates: the browser's idempotency key is unique on both
 
 ## 8. Storage architecture
 
-- `careers-cv-quarantine` and `careers-cv`: both private, 10 MB limit, PDF and DOCX only, **no storage policies at all**; only the functions can reach them.
+- `careers-cv-quarantine` and `careers-cv`: both private, 10 MB limit, PDF only, **no storage policies at all**; only the functions can reach them.
 - Paths are two random identifiers; the database refuses any other shape (tested), so no name or email can appear in a path.
 - Staff download, two steps: (1) the function checks the staff role and creates a single-use grant, which the database accepts only for a clean, released file and records as "download authorized"; (2) the browser redeems the grant once, which the database records as "download started", and receives a link valid for 60 seconds. What can be recorded is that delivery began, not that the browser finished saving the file.
 - Buckets are created with the storage tool after your approval, not by Migration A.
@@ -197,20 +276,21 @@ For roughly 1,000–5,000 historical CVs the schema already carries: candidate `
 | Item | Development | Production |
 | --- | --- | --- |
 | Supabase | Free, USD 0 | Pro, from USD 25/month |
-| attachmentAV, Medium plan | 14-day free trial | EUR 49/month, or EUR 539/year |
+| Malware protection: strict PDF inspection inside our own function | USD 0 | USD 0 |
+| attachmentAV (deferred, not subscribed) | not used | EUR 49/month if added later |
 | Resend | USD 0 (3,000 emails/month, 100/day) | USD 0; USD 20/month above that |
 | Cloudflare R2 | not needed | USD 0 expected; under USD 1/month even at 50 GB |
 | Cloudflare Turnstile | Free | Free |
 | Edge Functions and scheduled runs | included | included (about 6,600 scheduled runs/month) |
 | Netlify | no change | no change |
 
-Indicative production total: about **USD 25 + EUR 49 per month**. attachmentAV does not bill overage: beyond 50,000 scans a month it refuses requests until the next month or a plan upgrade, and refused files stay in quarantine. R2 requires a payment method on the Cloudflare account even when usage stays inside the free allowance (10 GB stored, 1 million write and 10 million read operations a month). R2's storage price rises from USD 0.015 to USD 0.0185 per GB-month for subscriptions starting on or after 1 January 2027. Taxes and currency conversion not included.
+Indicative production total: about **USD 25 per month** (Supabase Pro). Adding attachmentAV later would add EUR 49 per month. R2 requires a payment method on the Cloudflare account even when usage stays inside the free allowance (10 GB stored, 1 million write and 10 million read operations a month). R2's storage price rises from USD 0.015 to USD 0.0185 per GB-month for subscriptions starting on or after 1 January 2027. Taxes and currency conversion not included.
 
 ## 13. Migrations and configuration
 
 | Step | Content | Status |
 | --- | --- | --- |
-| Migration A, revision 2 | 15 tables, 1 restricted role, 13 functions, triggers, policies, indexes; one configuration row | Drafted, tested in isolation, **awaiting your review and SQL approval** |
+| Migration A, revision 3 | 15 tables, 1 restricted role, 13 functions, triggers, policies, indexes; one configuration row | Drafted, tested in isolation, **awaiting your review and SQL approval** |
 | Migration B | `careers_jobs.application_method`; existing position set to External; URL required only for External; public payload adjusted | Not drafted |
 | Migration C | Schedules. Needs two database extensions switched on (scheduler and outbound requests: both available on your project, neither installed, checked read-only today) and two stored secrets | Draft for separate approval: `proposed-applications-migration-c-schedules.sql`. Not runnable until the functions exist |
 | Buckets, functions, secrets | Two private buckets (none exist today), six functions, keys for scanner, email, bot check and backup | After approval |
@@ -263,7 +343,7 @@ Your security points and where each is verified:
 Still to be written with the functions and portal:
 - End-to-end apply in English and Spanish at 1440, 390 and 320 px.
 - Bot token missing, reused or invalid; each limit; body-size limit.
-- File tests: 10 MB + 1 byte, renamed executable, macro-enabled document, empty file, the standard harmless scanner test file (EICAR), scanner outage, scanner quota exhausted, scanner "no result".
+- File tests: 10 MB + 1 byte, renamed executable, Word document, PDF with JavaScript, PDF with an embedded file, PDF with an automatic action, password-protected PDF, PDF hidden behind leading bytes, empty file, the standard harmless scanner test file (EICAR), scanner outage, scanner quota exhausted, scanner "no result".
 - Staff cannot download before a clean verdict; grant single use and expiry; link expiry after 60 seconds; both log entries present.
 - Email failure does not affect the application; retry, dead state, no duplicate sends; team email contains no personal data.
 - Abandoned upload cleanup; retention list; erasure removes file, backup copy and personal fields and writes both ledger copies.
@@ -274,15 +354,15 @@ Still to be written with the functions and portal:
 ## 15. Remaining decisions and external account setup
 
 Decisions:
-1. Approval of the Migration A SQL (revision 2) after your review.
-2. attachmentAV: confirm the region (Europe is its default; United States and Canada are available) and whether counsel accepts its standard data-processing agreement; then approve the trial or subscription.
+1. Approval of the Migration A SQL (revision 3) after your review. It differs from revision 2 in four lines, listed in section 6.
+2. Malware protection at launch: whether a CV may be released to staff after passing the strict PDF inspection alone (section 4.6), with or without a private ClamAV second layer. No scanner subscription is proposed.
 3. Resend: counsel's view on processing in the United States; whether to keep the sender on the main domain as you specified or use a subdomain as Resend recommends; sending region.
 4. Cloudflare R2: storage jurisdiction (European Union, United States, or a best-effort regional preference); whether to add the daily encrypted export of the candidate tables with 35-day retention.
 5. Approval of the scheduler configuration (Migration C) once the functions exist.
 6. Final bilingual privacy notice and legal review of the retention periods, including the periods in section 9.
 
 Accounts and items only you can create (none created, nothing requested yet):
-- attachmentAV subscription and its access key.
+- No scanner account is needed for the proposed launch setup.
 - Resend account, verified domain (DNS records at your DNS host, GoDaddy), a sending-only access key and a callback signing secret.
 - Google Workspace: the shared `careers@sync-talent.io` mailbox; `notifications@sync-talent.io` as an address or alias.
 - Cloudflare account with R2 enabled, one private bucket, one access key limited to that bucket.
