@@ -129,7 +129,8 @@ class CareersSecurity(unittest.TestCase):
         self.assertEqual(ok("select public.careers_public_jobs('expiry')",'anon'),'[]')
 
     def test_definer_owners_have_minimal_privileges(self):
-        self.assertEqual(ok("select string_agg(p.proname||':'||r.rolname,',' order by p.proname) from pg_proc p join pg_roles r on r.oid=p.proowner where p.prosecdef and p.pronamespace='public'::regnamespace"),'careers_public_jobs:sync_careers_public_reader,careers_role:sync_careers_role_reader,careers_sync_public_and_audit:sync_careers_audit_writer')
+        # careers_app_audit belongs to the later applications proposal; its inventory is asserted in test_applications_schema.py.
+        self.assertEqual(ok("select string_agg(p.proname||':'||r.rolname,',' order by p.proname) from pg_proc p join pg_roles r on r.oid=p.proowner where p.prosecdef and p.pronamespace='public'::regnamespace and p.proname<>'careers_app_audit'"),'careers_public_jobs:sync_careers_public_reader,careers_role:sync_careers_role_reader,careers_sync_public_and_audit:sync_careers_audit_writer')
         self.assertEqual(ok("select count(*) from pg_roles where rolname like 'sync_careers_%' and (rolcanlogin or rolbypassrls or rolsuper or rolcreaterole or rolcreatedb)"),'0')
         self.assertEqual(ok("select count(*) from pg_proc where prosecdef and pronamespace='public'::regnamespace and proconfig is distinct from ARRAY['search_path=pg_catalog']"),'0')
         self.deny('select * from public.careers_jobs','sync_careers_public_reader')

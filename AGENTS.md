@@ -16,3 +16,4 @@
 - Careers public feeds poll the allowlisted RPC while visible and retain local error boundaries; this updates open vacancy pages without infrastructure changes and preserves the public site on connection failures.
 - Careers job history reads append-only events by job ID through authenticated RLS; no UI mutation path may alter audit records.
 - Careers candidate applications must run their server-side checks and privileged storage/database access in Supabase Edge Functions, not Netlify or site server code; this keeps Netlify hosting unchanged and the service-role key inside Supabase.
+- Careers candidate documents must enter a private quarantine bucket and reach the staff-readable bucket only after a clean scan, with the database refusing any other state and staff downloads going through the logging function; this keeps unverified files away from staff and makes every CV access auditable.

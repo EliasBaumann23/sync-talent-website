@@ -26,8 +26,10 @@
 
 ## Native candidate applications
 
-- [x] Functional and technical proposal written: docs/careers/candidate-applications-proposal.md. Nothing migrated, configured or deployed.
-- [x] Server layer approved: Supabase Edge Functions (17 Dec 2026).
-- [x] Supabase plan confirmed as Free; upgrade to Pro recommended before collecting candidate data (Elias to decide).
-- [x] Editors may download candidate CVs; every download is logged (confirmed 17 Dec 2026).
-- [ ] Awaiting Elias's explicit approval of the full proposal and remaining open decisions (section 13) before any migration, bucket, function or setting change.
+- [x] Proposal written; architecture approved by Elias with conditions (17 Dec 2026): Supabase functions, Free for development and Pro before launch, logged CV downloads for Admin and Editor, Turnstile, custom limits, Resend, retention 12/24 months.
+- [x] Proposal revised to revision 2 (limits, quarantine and scanning, email queue, identity matching, backup and recovery, Atlas Talent readiness, costs, test plan): docs/careers/candidate-applications-proposal.md.
+- [x] Migration A drafted (docs/careers/proposed-applications-migration-a.sql) and tested only in an isolated local database: 26 new tests + 12 earlier tests pass; existing Careers objects fingerprint-identical before and after. Reproduce with tests/careers/bootstrap_local_db.sh.
+- [ ] Execute Migration A — waits for Elias's explicit approval of the SQL. Then run a transactional hosted rehearsal.
+- [ ] Open decisions from Elias: scanner (after checking its data-processing terms), US processing by Resend, team notification address, backup storage provider, schedule frequency, final bilingual privacy notice and legal review.
+- [ ] After Migration A: Migration B (application method on positions), buckets, functions, portal section, Migration C (schedules). None started.
+- [ ] LAUNCH GATE: no real candidate data until privacy notice, malware protection, backup strategy and end-to-end security tests are approved; upgrade Supabase to Pro first.
