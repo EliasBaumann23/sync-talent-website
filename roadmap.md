@@ -27,4 +27,5 @@
 ## Native candidate applications
 
 - [x] Functional and technical proposal written: docs/careers/candidate-applications-proposal.md. Nothing migrated, configured or deployed.
-- [ ] Awaiting Elias's explicit approval of the proposal and its open decisions (section 13) before any migration, bucket, function or setting change.
+- [x] Server layer approved: Supabase Edge Functions (17 Dec 2026).
+- [ ] Awaiting Elias's explicit approval of the full proposal and remaining open decisions (section 13) before any migration, bucket, function or setting change.

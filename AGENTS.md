@@ -15,3 +15,4 @@
 - Careers editor approval readiness must compare saved client identity fields before publication; this mirrors the database's separate named-client approval step without weakening its trigger.
 - Careers public feeds poll the allowlisted RPC while visible and retain local error boundaries; this updates open vacancy pages without infrastructure changes and preserves the public site on connection failures.
 - Careers job history reads append-only events by job ID through authenticated RLS; no UI mutation path may alter audit records.
+- Careers candidate applications must run their server-side checks and privileged storage/database access in Supabase Edge Functions, not Netlify or site server code; this keeps Netlify hosting unchanged and the service-role key inside Supabase.

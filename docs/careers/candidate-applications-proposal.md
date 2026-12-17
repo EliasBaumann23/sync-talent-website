@@ -187,7 +187,7 @@ Test data: fictional only, transactional where possible, removed and counted to 
 
 ## 13. Decisions needed from you
 
-1. Approve Supabase Edge Functions as the server layer.
+1. Server layer: APPROVED 17 Dec 2026 — Supabase Edge Functions; Netlify unchanged.
 2. Approve the custom request limit tradeoff.
 3. Confirm or adjust the permission matrix.
 4. Retention periods and privacy notice text (with counsel).
