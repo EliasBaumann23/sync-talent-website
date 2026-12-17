@@ -30,7 +30,7 @@ The run register in Migration A prevents two runs from starting together, but a 
 | --- | --- | --- |
 | Application, candidate, document record, consents and queued emails are created atomically, or not at all | 5 | One database function called by `careers-apply`, added by a later migration |
 | The consent refers to the privacy notice version currently in force for the language used; recruitment consent is present and granted | 5 | Same function; refused otherwise |
-| Only positions set to the native application method accept web applications | 5 | Migration B (application method on positions) and the same function |
+| Only positions set to the native application method accept web applications | 5 | Proposed in Migration B revision 1 (database rule in `careers_validate_application()`; not executed). The Edge Function must apply the same check before issuing an upload slot |
 | Two simultaneous submissions with the same email cannot create two candidates or overwrite one | 5 | Same function, with a lock on the normalized email |
 | A candidate merge can never form a loop | 6 | Database rule in a later migration, with tests for two-step and longer loops |
 | The file released to staff is byte-for-byte the file that was inspected and scanned | 7 | Hash recomputed after the copy and compared with the stored hash before release |
@@ -54,3 +54,17 @@ The hosted rollback rehearsal ran as one transaction in one database session. Fo
 | 39 | Not executed | 20 simultaneous uses of one download grant: exactly one succeeds | Same, and uncommitted rows are invisible to other sessions | Single-session reuse refused on hosted (test 29); parallel case passed in the isolated database | Phase 6, through the real download function with two staff sessions and a fictional PDF; a database-level parallel check is possible earlier with fictional rows |
 
 None of the four concerns a rule that behaved differently on hosted in any executed part. The remaining risk is that row locking under real concurrency differs from the isolated database, which is unlikely on the same PostgreSQL version but unproven. No real candidate data is permitted before these are closed (launch gate).
+
+## E. Requirements carried by Migration B (proposed 17 Dec 2026, not executed)
+
+Sections A to D remain open and unchanged. Migration B adds:
+
+| Requirement | Phase | Enforced by |
+| --- | --- | --- |
+| Native applications are switched on only by a separately approved migration, after the form, Edge Functions, secure storage, privacy notice and security controls are accepted | Launch gate | `careers_native_applications_enabled()` returns a fixed value; no API route can change it |
+| `careers-apply` refuses an upload slot and a submission for a vacancy that is not native, not active, expired, or while native applications are off | 5 | Edge Function check, with the database rule as the final gate; test with fictional data |
+| The public vacancy page shows the form only for a native vacancy and the external link only for an external one; a native vacancy that cannot currently accept applications says so | 5 | Frontend, from the `application_method` value in the public feed |
+| The vacancy editor sends the application method explicitly and explains why Native cannot be published yet | With the execution of Migration B (needs authorization) | Frontend |
+| Tests B16 to B19 are repeated on hosted with the real switch-on migration before any real candidate data | Launch gate | Hosted rehearsal of that migration |
+| An application to an expired native vacancy is refused on hosted (B17, with test 06) | Before the launch gate | As for test 06, section D |
+
