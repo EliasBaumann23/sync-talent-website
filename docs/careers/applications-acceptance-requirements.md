@@ -72,3 +72,10 @@ Sections A to D remain open and unchanged. Migration B adds:
 Hosted rehearsal of Migration B, 17 Dec 2026: 77 groups, 72 passed, 4 partial (06, 20, 30, B17), 1 not executed (39), 0 failed; rolled back and verified (see `migration-b-proposal.md`, section 10). Every requirement in sections A to E stays open and is carried forward unchanged; the limitations 06, 20, 30, 39 and B17 must be closed before any real candidate data.
 
 Permanent Migration B and the editor adjustment are done (17 Dec 2026); the editor row above is closed. Everything else in sections A to E remains open.
+
+## F. Carried forward from Implementation Package 2 (17 Dec 2026)
+
+- The application page must render the form only after the server integration exists and Elias approves activation; today the page imports no form.
+- Before activation: approved bilingual Privacy Notice with server-provided version, effective date and purposes; operational careers@sync-talent.io mailbox; legal confirmation of consent wording and retention periods.
+- Re-test with the real submission path: nothing persisted in the browser, session replay and analytics capture no field values or file names, server re-validates every field and the PDF.
+- Not executed in Package 2: External application link on a published vacancy in a browser (no published vacancy exists); HTTP response of the development preview address on a published build (bundle contents checked instead).

@@ -33,6 +33,8 @@ import { Route as AtlasLibrarySearchBlueprintRouteImport } from './routes/atlas-
 import { Route as AtlasLibraryTalentLensRouteImport } from './routes/atlas-library.talent-lens'
 import { Route as CareersIndexRouteImport } from './routes/careers.index'
 import { Route as CareersSlugRouteImport } from './routes/careers.$slug'
+import { Route as CareersPrivacyRouteImport } from './routes/careers.privacy'
+import { Route as DevApplicationPreviewRouteImport } from './routes/dev.application-preview'
 import { Route as KnowledgeHubIndexRouteImport } from './routes/knowledge-hub.index'
 import { Route as KnowledgeHubSlugRouteImport } from './routes/knowledge-hub.$slug'
 import { Route as SelectedEngagementsFoodProcessingAdministrativeOperationsManagerRouteImport } from './routes/selected-engagements.food-processing-administrative-operations-manager'
@@ -43,6 +45,7 @@ import { Route as Char91DotmcpChar93InvokeToolToolRouteImport } from './routes/[
 import { Route as AuthenticatedAdminIndexRouteImport } from './routes/_authenticated/admin.index'
 import { Route as AuthenticatedAdminClientsRouteImport } from './routes/_authenticated/admin.clients'
 import { Route as AuthenticatedAdminSettingsRouteImport } from './routes/_authenticated/admin.settings'
+import { Route as CareersSlugApplyRouteImport } from './routes/careers.$slug_.apply'
 import { Route as AuthenticatedAdminJobsIndexRouteImport } from './routes/_authenticated/admin.jobs.index'
 import { Route as AuthenticatedAdminJobsNewRouteImport } from './routes/_authenticated/admin.jobs.new'
 import { Route as AuthenticatedAdminJobsIdEditRouteImport } from './routes/_authenticated/admin.jobs.$id.edit'
@@ -170,6 +173,16 @@ const CareersSlugRoute = CareersSlugRouteImport.update({
   path: '/careers/$slug',
   getParentRoute: () => rootRouteImport,
 } as any)
+const CareersPrivacyRoute = CareersPrivacyRouteImport.update({
+  id: '/careers/privacy',
+  path: '/careers/privacy',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DevApplicationPreviewRoute = DevApplicationPreviewRouteImport.update({
+  id: '/dev/application-preview',
+  path: '/dev/application-preview',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const KnowledgeHubIndexRoute = KnowledgeHubIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -229,6 +242,11 @@ const AuthenticatedAdminSettingsRoute =
     path: '/settings',
     getParentRoute: () => AuthenticatedAdminRoute,
   } as any)
+const CareersSlugApplyRoute = CareersSlugApplyRouteImport.update({
+  id: '/careers/$slug_/apply',
+  path: '/careers/$slug/apply',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AuthenticatedAdminJobsIndexRoute =
   AuthenticatedAdminJobsIndexRouteImport.update({
     id: '/jobs/',
@@ -271,6 +289,8 @@ export interface FileRoutesByFullPath {
   '/atlas-library/search-blueprint': typeof AtlasLibrarySearchBlueprintRoute
   '/atlas-library/talent-lens': typeof AtlasLibraryTalentLensRoute
   '/careers/$slug': typeof CareersSlugRoute
+  '/careers/privacy': typeof CareersPrivacyRoute
+  '/dev/application-preview': typeof DevApplicationPreviewRoute
   '/knowledge-hub/$slug': typeof KnowledgeHubSlugRoute
   '/selected-engagements/food-processing-administrative-operations-manager': typeof SelectedEngagementsFoodProcessingAdministrativeOperationsManagerRoute
   '/selected-engagements/hennecke-head-of-service-mexico': typeof SelectedEngagementsHenneckeHeadOfServiceMexicoRoute
@@ -281,6 +301,7 @@ export interface FileRoutesByFullPath {
   '/.mcp/invoke-tool/$tool': typeof Char91DotmcpChar93InvokeToolToolRoute
   '/admin/clients': typeof AuthenticatedAdminClientsRoute
   '/admin/settings': typeof AuthenticatedAdminSettingsRoute
+  '/careers/$slug/apply': typeof CareersSlugApplyRoute
   '/admin/': typeof AuthenticatedAdminIndexRoute
   '/admin/jobs/new': typeof AuthenticatedAdminJobsNewRoute
   '/admin/jobs/': typeof AuthenticatedAdminJobsIndexRoute
@@ -307,6 +328,8 @@ export interface FileRoutesByTo {
   '/atlas-library/search-blueprint': typeof AtlasLibrarySearchBlueprintRoute
   '/atlas-library/talent-lens': typeof AtlasLibraryTalentLensRoute
   '/careers/$slug': typeof CareersSlugRoute
+  '/careers/privacy': typeof CareersPrivacyRoute
+  '/dev/application-preview': typeof DevApplicationPreviewRoute
   '/knowledge-hub/$slug': typeof KnowledgeHubSlugRoute
   '/selected-engagements/food-processing-administrative-operations-manager': typeof SelectedEngagementsFoodProcessingAdministrativeOperationsManagerRoute
   '/selected-engagements/hennecke-head-of-service-mexico': typeof SelectedEngagementsHenneckeHeadOfServiceMexicoRoute
@@ -317,6 +340,7 @@ export interface FileRoutesByTo {
   '/.mcp/invoke-tool/$tool': typeof Char91DotmcpChar93InvokeToolToolRoute
   '/admin/clients': typeof AuthenticatedAdminClientsRoute
   '/admin/settings': typeof AuthenticatedAdminSettingsRoute
+  '/careers/$slug/apply': typeof CareersSlugApplyRoute
   '/admin': typeof AuthenticatedAdminIndexRoute
   '/admin/jobs/new': typeof AuthenticatedAdminJobsNewRoute
   '/admin/jobs': typeof AuthenticatedAdminJobsIndexRoute
@@ -347,6 +371,8 @@ export interface FileRoutesById {
   '/atlas-library/search-blueprint': typeof AtlasLibrarySearchBlueprintRoute
   '/atlas-library/talent-lens': typeof AtlasLibraryTalentLensRoute
   '/careers/$slug': typeof CareersSlugRoute
+  '/careers/privacy': typeof CareersPrivacyRoute
+  '/dev/application-preview': typeof DevApplicationPreviewRoute
   '/knowledge-hub/$slug': typeof KnowledgeHubSlugRoute
   '/selected-engagements/food-processing-administrative-operations-manager': typeof SelectedEngagementsFoodProcessingAdministrativeOperationsManagerRoute
   '/selected-engagements/hennecke-head-of-service-mexico': typeof SelectedEngagementsHenneckeHeadOfServiceMexicoRoute
@@ -357,6 +383,7 @@ export interface FileRoutesById {
   '/.mcp/invoke-tool/$tool': typeof Char91DotmcpChar93InvokeToolToolRoute
   '/_authenticated/admin/clients': typeof AuthenticatedAdminClientsRoute
   '/_authenticated/admin/settings': typeof AuthenticatedAdminSettingsRoute
+  '/careers/$slug_/apply': typeof CareersSlugApplyRoute
   '/_authenticated/admin/': typeof AuthenticatedAdminIndexRoute
   '/_authenticated/admin/jobs/new': typeof AuthenticatedAdminJobsNewRoute
   '/_authenticated/admin/jobs/': typeof AuthenticatedAdminJobsIndexRoute
@@ -387,6 +414,8 @@ export interface FileRouteTypes {
     | '/atlas-library/search-blueprint'
     | '/atlas-library/talent-lens'
     | '/careers/$slug'
+    | '/careers/privacy'
+    | '/dev/application-preview'
     | '/knowledge-hub/$slug'
     | '/selected-engagements/food-processing-administrative-operations-manager'
     | '/selected-engagements/hennecke-head-of-service-mexico'
@@ -397,6 +426,7 @@ export interface FileRouteTypes {
     | '/.mcp/invoke-tool/$tool'
     | '/admin/clients'
     | '/admin/settings'
+    | '/careers/$slug/apply'
     | '/admin/'
     | '/admin/jobs/new'
     | '/admin/jobs/'
@@ -423,6 +453,8 @@ export interface FileRouteTypes {
     | '/atlas-library/search-blueprint'
     | '/atlas-library/talent-lens'
     | '/careers/$slug'
+    | '/careers/privacy'
+    | '/dev/application-preview'
     | '/knowledge-hub/$slug'
     | '/selected-engagements/food-processing-administrative-operations-manager'
     | '/selected-engagements/hennecke-head-of-service-mexico'
@@ -433,6 +465,7 @@ export interface FileRouteTypes {
     | '/.mcp/invoke-tool/$tool'
     | '/admin/clients'
     | '/admin/settings'
+    | '/careers/$slug/apply'
     | '/admin'
     | '/admin/jobs/new'
     | '/admin/jobs'
@@ -462,6 +495,8 @@ export interface FileRouteTypes {
     | '/atlas-library/search-blueprint'
     | '/atlas-library/talent-lens'
     | '/careers/$slug'
+    | '/careers/privacy'
+    | '/dev/application-preview'
     | '/knowledge-hub/$slug'
     | '/selected-engagements/food-processing-administrative-operations-manager'
     | '/selected-engagements/hennecke-head-of-service-mexico'
@@ -472,6 +507,7 @@ export interface FileRouteTypes {
     | '/.mcp/invoke-tool/$tool'
     | '/_authenticated/admin/clients'
     | '/_authenticated/admin/settings'
+    | '/careers/$slug_/apply'
     | '/_authenticated/admin/'
     | '/_authenticated/admin/jobs/new'
     | '/_authenticated/admin/jobs/'
@@ -501,12 +537,15 @@ export interface RootRouteChildren {
   AtlasLibrarySearchBlueprintRoute: typeof AtlasLibrarySearchBlueprintRoute
   AtlasLibraryTalentLensRoute: typeof AtlasLibraryTalentLensRoute
   CareersSlugRoute: typeof CareersSlugRoute
+  CareersPrivacyRoute: typeof CareersPrivacyRoute
+  DevApplicationPreviewRoute: typeof DevApplicationPreviewRoute
   SelectedEngagementsFoodProcessingAdministrativeOperationsManagerRoute: typeof SelectedEngagementsFoodProcessingAdministrativeOperationsManagerRoute
   SelectedEngagementsHenneckeHeadOfServiceMexicoRoute: typeof SelectedEngagementsHenneckeHeadOfServiceMexicoRoute
   SelectedEngagementsLakoSalesEngineerMexicoRoute: typeof SelectedEngagementsLakoSalesEngineerMexicoRoute
   SelectedEngagementsPackagingAutomationSalesManagerMexicoRoute: typeof SelectedEngagementsPackagingAutomationSalesManagerMexicoRoute
   CareersIndexRoute: typeof CareersIndexRoute
   Char91DotmcpChar93InvokeToolToolRoute: typeof Char91DotmcpChar93InvokeToolToolRoute
+  CareersSlugApplyRoute: typeof CareersSlugApplyRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -679,6 +718,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof CareersSlugRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/careers/privacy': {
+      id: '/careers/privacy'
+      path: '/careers/privacy'
+      fullPath: '/careers/privacy'
+      preLoaderRoute: typeof CareersPrivacyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/dev/application-preview': {
+      id: '/dev/application-preview'
+      path: '/dev/application-preview'
+      fullPath: '/dev/application-preview'
+      preLoaderRoute: typeof DevApplicationPreviewRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/knowledge-hub/': {
       id: '/knowledge-hub/'
       path: '/'
@@ -748,6 +801,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/admin/settings'
       preLoaderRoute: typeof AuthenticatedAdminSettingsRouteImport
       parentRoute: typeof AuthenticatedAdminRoute
+    }
+    '/careers/$slug_/apply': {
+      id: '/careers/$slug_/apply'
+      path: '/careers/$slug/apply'
+      fullPath: '/careers/$slug/apply'
+      preLoaderRoute: typeof CareersSlugApplyRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/_authenticated/admin/jobs/': {
       id: '/_authenticated/admin/jobs/'
@@ -844,6 +904,8 @@ const rootRouteChildren: RootRouteChildren = {
   AtlasLibrarySearchBlueprintRoute: AtlasLibrarySearchBlueprintRoute,
   AtlasLibraryTalentLensRoute: AtlasLibraryTalentLensRoute,
   CareersSlugRoute: CareersSlugRoute,
+  CareersPrivacyRoute: CareersPrivacyRoute,
+  DevApplicationPreviewRoute: DevApplicationPreviewRoute,
   SelectedEngagementsFoodProcessingAdministrativeOperationsManagerRoute:
     SelectedEngagementsFoodProcessingAdministrativeOperationsManagerRoute,
   SelectedEngagementsHenneckeHeadOfServiceMexicoRoute:
@@ -854,6 +916,7 @@ const rootRouteChildren: RootRouteChildren = {
     SelectedEngagementsPackagingAutomationSalesManagerMexicoRoute,
   CareersIndexRoute: CareersIndexRoute,
   Char91DotmcpChar93InvokeToolToolRoute: Char91DotmcpChar93InvokeToolToolRoute,
+  CareersSlugApplyRoute: CareersSlugApplyRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
