@@ -44,7 +44,7 @@ export function httpScanner(url: string, idToken: () => Promise<string>, fetchFn
 export interface DocDeps { db: Db; store: Store; scanner: Scanner | null; quarantineBucket: string; releasedBucket: string; maxBytes: number; log: Log; uuid(): string }
 export type DocOutcome = 'released' | 'blocked' | 'retry' | 'skipped';
 /** Inspects one pending document and releases it only if the database confirms both results for these exact bytes. */
-export async function processDocument(d: DocDeps, doc: { id: string; storage_path: string; sha256: string; size_bytes: number }): Promise<DocOutcome> {
+export async function processDocument(d: DocDeps, doc: { id: string; storage_path: string; sha256: string; size_bytes: number; inspection_status?: string; scan_status?: string }): Promise<DocOutcome> {
   if (!d.scanner) return 'skipped';   // no scanner configured: nothing is inspected, nothing is released
   const record = (sha: string, c: Checks) => d.db.rpc<{ ok: boolean; code?: string; inspection_status?: string; scan_status?: string; releasable?: boolean }>('careers_record_document_checks',
     { p_document: doc.id, p_sha256: sha, p_inspection: c.inspection, p_inspection_engine: c.inspectionEngine, p_scan: c.scan, p_scan_engine: c.scanEngine });
@@ -52,13 +52,18 @@ export async function processDocument(d: DocDeps, doc: { id: string; storage_pat
   if (!bytes) { await record(doc.sha256, FAILED); return 'retry'; }
   const sha = await sha256Hex(bytes);
   if (sha !== doc.sha256 || bytes.length !== doc.size_bytes) { await record(sha, FAILED); d.log('document_changed', { document: doc.id }); return 'blocked'; }   // the database stores "checksum_mismatch"
-  const req: InspectionRequest = { request_id: d.uuid(), document_id: doc.id, sha256: sha, size_bytes: bytes.length, bytes };
-  let checks = FAILED;
-  try { checks = parseInspectionResponse(await d.scanner.inspect(req), req); } catch { d.log('scanner_unavailable', { document: doc.id }); }
-  const r = await record(sha, checks);
-  if (!r.ok) return 'retry';
-  if (!r.releasable) return r.inspection_status === 'rejected' || r.scan_status === 'infected' ? 'blocked' : 'retry';
-  // Release: the bytes written to the staff bucket are the bytes that were hashed and inspected above.
+  // Both results already stored for this checksum (an earlier release step did not complete): no second inspection.
+  if (!(doc.inspection_status === 'passed' && doc.scan_status === 'clean')) {
+    const req: InspectionRequest = { request_id: d.uuid(), document_id: doc.id, sha256: sha, size_bytes: bytes.length, bytes };
+    let checks = FAILED;
+    try { checks = parseInspectionResponse(await d.scanner.inspect(req), req); } catch { d.log('scanner_unavailable', { document: doc.id }); }
+    const r = await record(sha, checks);
+    if (!r.ok) return 'retry';
+    if (!r.releasable) return r.inspection_status === 'rejected' || r.scan_status === 'infected' ? 'blocked' : 'retry';
+  }
+  // Release: the bytes written to the staff bucket are the bytes that were hashed and inspected above. A copy left by
+  // an interrupted earlier release is removed first; the database row is not released yet, so nobody can have read it.
+  await d.store.remove(d.releasedBucket, [doc.storage_path]);
   await d.store.put(d.releasedBucket, doc.storage_path, bytes);
   const back = await d.store.download(d.releasedBucket, doc.storage_path, d.maxBytes);
   if (!back || (await sha256Hex(back)) !== sha) { await d.store.remove(d.releasedBucket, [doc.storage_path]); return 'retry'; }

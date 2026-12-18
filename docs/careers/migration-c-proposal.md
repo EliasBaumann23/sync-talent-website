@@ -68,7 +68,7 @@ With no policy on either bucket, no anonymous or staff session can list, read, w
 
 Upload mechanism: a signed upload address for exactly one object. Verified from Supabase's documentation ([reference](https://supabase.com/docs/reference/javascript/file-buckets-createsigneduploadurl), [upload FAQ](https://supabase.com/docs/guides/storage/uploads/faq), read 17 Dec 2026): it is valid for 2 hours, the lifetime cannot be shortened, a single address cannot be revoked, and overwriting is only possible if the address was created with the overwrite option (it is not). Consequences built in: the attempt itself expires after 15 minutes in the database; a second upload to the same object is refused; an attempt counts as "unfinished" for 135 minutes and is only then cleaned up, so nothing can arrive after cleanup; an uploaded object is neither an application nor an approved document until finalization re-reads it, checks size and PDF frame, and computes its SHA-256. **Not verified against a live bucket** (none exists): Stage 4.2.
 
-Cleanup: `careers-housekeeping` task `upload_cleanup` removes the object and marks the attempt for every attempt older than 135 minutes that was never finalized; a file that fails the basic check at finalization is removed at once and its attempt closed.
+Cleanup: `careers-housekeeping` task `upload_cleanup` removes the object and marks the attempt for every attempt older than 135 minutes that was never finalized; a file that fails the basic check at finalization is removed at once and its attempt ended, but it keeps counting as unfinished until the signed address has expired and is then swept once more. The location of a released or deleted document is swept the same way, so a late second upload through a still-valid address cannot stay in quarantine.
 
 ## 4. Staged backend (source only, outside `supabase/functions/` so it cannot be deployed by accident)
 
@@ -119,7 +119,7 @@ Turnstile readiness: secret `CAREERS_TURNSTILE_SECRET`, allowed hostnames `CAREE
 | Suite | What is real / mocked | Result |
 | --- | --- | --- |
 | Rollback rehearsal on the hosted-like local database (`tests/careers/hosted_c/run_local.sh`), LF and CR+LF | Real database, real roles and row security; one session | 65 groups: **58 pass, 7 partial, 0 fail**. 14 Migration C groups (269 checks) + earlier tests 01–34, 40, 41, E01–E12, X1–X3 |
-| Staged backend (`tests/careers/apply/run.sh`) | Real database through the same API layer as hosted, separate connections, real time. **Mocked: file store, bot check, inspection service** | **28 of 28 pass**, incl. three live calls to Cloudflare's public test keys (dummy keys, no account) |
+| Staged backend (`tests/careers/apply/run.sh`) | Real database through the same API layer as hosted, separate connections, real time. **Mocked: file store, bot check, inspection service** | **29 of 29 pass**, incl. three live calls to Cloudflare's public test keys (dummy keys, no account) |
 | Recruiter workspace with Migration C applied | Real database | 19 of 19 pass |
 | Site unit tests | — | 47 pass; build OK |
 
@@ -136,3 +136,12 @@ File `docs/careers/migration-c-hosted-rehearsal.sql` (1,483 lines, 163,465 bytes
 Needed for the run, after authorization: four temporary Auth accounts as for Migration B (Admin, Editor, signed-in outsider, Editor who is deactivated during the test), `rehearsal-c-*@example.invalid`, sign-in blocked, no email sent, deleted afterwards whatever the outcome. Then the final file is rebuilt with their ids (`tests/careers/hosted_c/build.sh`) and its checksum reported.
 
 Expected on hosted: 65 groups, 58 pass, 7 partial, 0 fail; the line `FINGERPRINT BEFORE … AFTER MIGRATION C …` gives the definitive post-migration fingerprint. Afterwards: `docs/careers/migration-c-postcheck.sql` (read-only; run on hosted today as a syntax check: every value as expected for the current state).
+
+## 7. Independent code review (18 Dec 2026)
+
+Two medium findings, both in the staged backend, both corrected and covered by tests (suite now 29 of 29); Migration C itself is unchanged (same checksum).
+
+1. A document with only one stored result, or whose release step was interrupted, was never picked up again. The queue now also takes documents with a pending inspection or with both results stored, skips the second inspection in the latter case, replaces a broken copy in the released bucket, and stops retrying three days after submission.
+2. A quarantine location freed early (invalid file, or after release) could be written again through the still-valid signed address and would never be cleaned. Such attempts now stay counted as unfinished until the address has expired and are swept then.
+
+Left open by the review and unchanged: which request header carries the caller's address (Stage 4.2); the two new checksum constraints validate existing rows, so the migration aborts as a whole if a document with a stored result already existed (none exists on hosted).

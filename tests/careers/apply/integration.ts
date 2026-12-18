@@ -171,6 +171,12 @@ await check('U02 [mock store] empty, non-PDF and oversized content is refused, r
     const a = await begin('fictional-open', base, bytes); eq(code(await fin(a)), expected, `${bytes.length} bytes`);
     if (expected.includes('cv_invalid')) {
       eq(store.objects.has(a.url.replace('mem://', '')), false, 'object removed'); eq(code(await fin(a)), '410 attempt_expired', 'attempt closed');
+      // the signed address is still valid: a late second upload lands, is never accepted, and is swept once the address has expired
+      store.objects.set(a.url.replace('mem://', ''), pdf('late upload')); eq(code(await fin(a)), '410 attempt_expired', 'late upload not accepted');
+      eq(sql(`select (removed_at is null and consumed_at is null)::text from public.careers_upload_intents where id='${a.attempt_id}'`), 'true', 'still counted as unfinished');
+      sql(`update public.careers_upload_intents set created_at=now()-interval '3 hours' where id='${a.attempt_id}'`);
+      await cleanupAbandonedUploads({ db, store, quarantineBucket: cfg.quarantineBucket, log: () => {}, nowMs: () => Date.now() });
+      eq([store.objects.has(a.url.replace('mem://', '')), sql(`select (removed_at is not null)::text from public.careers_upload_intents where id='${a.attempt_id}'`)], [false, 'true'], 'late upload swept');
     }
   }
   eq(counts(), before, 'counts');
@@ -317,6 +323,25 @@ await check('D05 [mock scanner] the inspection queue: bounded, leased, releases 
   eq([[r1.ran, r2.ran].sort(), r1.processed + r2.processed, r1.failed + r2.failed], [[false, true], 1, 1], 'one run, one released, one to retry');
   eq([state(good.id), state(bad.id)], ['passed|clean|careers-cv|t|-', 'passed|failed|careers-cv-quarantine|f|scanner_error'], 'states');
   eq((await inspectPendingDocuments(h)).processed, 0, 'the failed scan waits for its back-off; nothing is processed twice');
+});
+await check('D06 [mock scanner] a partial result or an interrupted release is picked up again; a re-used quarantine location is swept', async () => {
+  sql(`update public.careers_application_documents set scan_next_attempt_at=now()+interval '1 day' where released_at is null`, 'service_role');
+  const partial = await submitted('D06 partial'), stuck = await submitted('D06 stuck'); let calls = 0;
+  eq(await processDocument(docDeps(scanner((q) => answer(q, 'error', 'clean'))), partial), 'retry', 'inspection missing');
+  const failing: Store = { download: (b, p, m) => store.download(b, p, m), remove: (b, p) => store.remove(b, p), signUpload: (b, p) => store.signUpload(b, p),
+    put: async (b, p, bytes) => { await store.put(b, p, bytes.subarray(0, 10)); throw new Error('interrupted'); } };   // leaves a broken copy behind
+  let threw = false; try { await processDocument({ ...docDeps(scanner((q) => answer(q))), store: failing }, stuck); } catch { threw = true; }
+  eq([threw, state(partial.id), state(stuck.id), inBuckets(stuck.storage_path)], [true, 'pending|clean|careers-cv-quarantine|f|-', 'passed|clean|careers-cv-quarantine|f|-', [true, true]], 'states before the queue runs');
+  const h = { ...docDeps(scanner((q) => { calls += 1; return answer(q); })), nowMs: () => Date.now() };
+  const r = await inspectPendingDocuments(h);
+  eq([r.processed, r.failed, calls, state(partial.id), state(stuck.id), inBuckets(partial.storage_path), inBuckets(stuck.storage_path)], [2, 0, 1, 'passed|clean|careers-cv|t|-', 'passed|clean|careers-cv|t|-', [false, true], [false, true]], 'both released; the scanner was asked once');
+  eq(await sha256Hex(store.objects.get(`careers-cv/${stuck.storage_path}`)!), stuck.sha256, 'the broken copy was replaced by the verified bytes');
+  // after release the old quarantine location is written again through the still-valid signed address
+  store.objects.set(`careers-cv-quarantine/${stuck.storage_path}`, pdf('late upload after release'));
+  sql(`update public.careers_upload_intents set created_at=now()-interval '3 hours' where storage_path in ('${stuck.storage_path}','${partial.storage_path}')`);
+  const pending = await submitted('D06 still pending'); sql(`update public.careers_upload_intents set created_at=now()-interval '3 hours' where storage_path='${pending.storage_path}'`);
+  await cleanupAbandonedUploads({ db, store, quarantineBucket: cfg.quarantineBucket, log: () => {}, nowMs: () => Date.now() });
+  eq([inBuckets(stuck.storage_path), inBuckets(pending.storage_path)], [[false, true], [true, false]], 'orphan swept; a document still in quarantine keeps its file');
 });
 // ---------- Database rules under real concurrency (separate connections) ----------
 await check('C01 ten simultaneous uses of one download grant: exactly one succeeds; direct writes are refused (carries test 39, isolated database)', async () => {

@@ -187,3 +187,5 @@ Evidence levels: **DB** = isolated hosted-like database, real roles, row securit
 Totals: 22 PASS, 1 PASS with a single-session limitation, 2 NOT EXECUTED, 0 FAIL. No mocked test counts as acceptance of live infrastructure.
 
 Carried forward unchanged, to be closed on hosted with fictional data before any real candidate data: **06, 20, 30, 39, B17**, plus from this stage the single-session parts of C06, C08, C11, C12. Also open: sections A–G, security advisor findings, External publication browser workflow, screen-reader testing, analytics protection, production response of `/dev/*`, limited review scope of Package 3, approved Privacy Notice, careers@sync-talent.io, legal review of consent wording and retention.
+
+Review follow-up, 18 Dec 2026: the independent review of Stage 4.1 found two medium defects in the staged backend (inspection queue never retried partial results or interrupted releases; early-freed quarantine locations could be re-used). Both corrected and tested (D06, U02 extended; backend suite 29 of 29, mocked store and scanner). Migration C unchanged.

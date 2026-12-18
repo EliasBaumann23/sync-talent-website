@@ -99,19 +99,21 @@ async function finalize(p: Record<string, unknown>, d: Deps, origin: string): Pr
   if (!checked.ok) return invalid(d, origin, { fields: checked.fields });
   const tokenHash = await sha256Hex(token);
   const payload = { ...checked.fields, language, notice_id: notice, recruitment_consent: true, talent_pool_consent: p['talent_pool_consent'] };
-  const intents = await d.db.select<{ storage_path: string; consumed_at: string | null; removed_at: string | null }>('careers_upload_intents', `select=storage_path,consumed_at,removed_at&id=eq.${attempt}&token_sha256=eq.${tokenHash}&limit=1`);
+  const intents = await d.db.select<{ storage_path: string; consumed_at: string | null; removed_at: string | null; expires_at: string }>('careers_upload_intents', `select=storage_path,consumed_at,removed_at,expires_at&id=eq.${attempt}&token_sha256=eq.${tokenHash}&limit=1`);
   const intent = intents[0];
   if (!intent) return fail('attempt_unknown');   // same answer for an unknown attempt and a wrong token
-  if (intent.removed_at) return fail('attempt_expired');
+  if (!intent.consumed_at && (intent.removed_at || Date.parse(intent.expires_at) <= Date.now())) return fail('attempt_expired');
   let file: Record<string, unknown> | null = null;
   if (!intent.consumed_at) {
     const bytes = await d.store.download(d.cfg.quarantineBucket, intent.storage_path, d.cfg.maxBytes);
     if (!bytes) return fail('cv_missing');
     const verdict = basicPdfCheck(bytes, d.cfg.maxBytes);
     if (verdict !== 'ok') {
-      // Compensating cleanup: the object is removed and the attempt closed, so nothing unusable stays behind.
+      // Compensating cleanup: the object is removed and the attempt ended at once. It is not marked as removed yet: the
+      // signed upload address stays valid for two hours, so the attempt keeps counting as unfinished and the cleanup run
+      // removes whatever may arrive at this location until then.
       await d.store.remove(d.cfg.quarantineBucket, [intent.storage_path]);
-      await d.db.update('careers_upload_intents', `id=eq.${attempt}&consumed_at=is.null`, { removed_at: new Date().toISOString() });
+      await d.db.update('careers_upload_intents', `id=eq.${attempt}&consumed_at=is.null`, { expires_at: new Date().toISOString() });
       return fail('cv_invalid', { reason: verdict });
     }
     file = { filename: sanitizeFilename(p['cv_filename']), size_bytes: bytes.length, sha256: await sha256Hex(bytes) };

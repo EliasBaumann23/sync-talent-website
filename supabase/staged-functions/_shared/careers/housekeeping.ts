@@ -31,6 +31,19 @@ export function cleanupAbandonedUploads(d: HouseDeps, batch = 50) {
         processed += await d.db.update('careers_upload_intents', `id=eq.${row.id}&consumed_at=is.null&removed_at=is.null`, { removed_at: new Date(d.nowMs()).toISOString() });
       } catch { failed += 1; }
     }
+    // Finished attempts: once the file has left quarantine (released or deleted), its location could be written again
+    // until the signed address expires. Sweep it once after that, then mark the attempt.
+    const done = await d.db.select<{ id: string; storage_path: string }>('careers_upload_intents', `select=id,storage_path&consumed_at=not.is.null&removed_at=is.null&created_at=lt.${cutoff}&order=created_at.asc&limit=${batch}`);
+    for (const row of done) {
+      if (!(await alive())) break;
+      try {
+        const [first, second] = row.storage_path.split('/');
+        const still = await d.db.select('careers_application_documents', `select=id&storage_path=eq.${first}%2F${second}&bucket=eq.${d.quarantineBucket}&deleted_at=is.null&limit=1`);
+        if (still.length) continue;   // the document is still in quarantine: its object must stay
+        await d.store.remove(d.quarantineBucket, [row.storage_path]);
+        processed += await d.db.update('careers_upload_intents', `id=eq.${row.id}&removed_at=is.null`, { removed_at: new Date(d.nowMs()).toISOString() });
+      } catch { failed += 1; }
+    }
     return { processed, failed };
   });
 }
@@ -41,14 +54,17 @@ export function inspectPendingDocuments(d: HouseDeps & DocDeps, batch = 5) {
     const now = new Date(d.nowMs()).toISOString();
     // Failed scans are queued again a bounded number of times (the database caps attempts at 12; this stops at 5).
     await d.db.update('careers_application_documents', `scan_status=eq.failed&scan_attempts=lt.5&deleted_at=is.null&released_at=is.null&scan_next_attempt_at=lte.${now}`, { scan_status: 'pending' });
-    const docs = await d.db.select<{ id: string; storage_path: string; sha256: string; size_bytes: number; scan_attempts: number }>('careers_application_documents',
-      `select=id,storage_path,sha256,size_bytes,scan_attempts&scan_status=eq.pending&inspection_status=neq.rejected&deleted_at=is.null&released_at=is.null&scan_next_attempt_at=lte.${now}&or=(scan_locked_until.is.null,scan_locked_until.lt.${now})&order=scan_next_attempt_at.asc&limit=${batch}`);
+    // Everything not yet released that is neither rejected nor infected: a scan still pending, an inspection still
+    // pending, or both results stored but the release step not completed. Retries end three days after submission.
+    const since = new Date(d.nowMs() - 3 * 24 * 3600_000).toISOString();
+    const docs = await d.db.select<{ id: string; storage_path: string; sha256: string; size_bytes: number; scan_attempts: number; inspection_status: string; scan_status: string }>('careers_application_documents',
+      `select=id,storage_path,sha256,size_bytes,scan_attempts,inspection_status,scan_status&scan_status=in.(pending,clean)&inspection_status=neq.rejected&deleted_at=is.null&released_at=is.null&created_at=gt.${since}&scan_next_attempt_at=lte.${now}&or=(scan_locked_until.is.null,scan_locked_until.lt.${now})&order=scan_next_attempt_at.asc&limit=${batch}`);
     let processed = 0, failed = 0;
     for (const doc of docs) {
       if (!(await alive())) break;
       // Per-document lease with back-off, so a crash or a second worker cannot process the same file at the same time.
       const lease = new Date(d.nowMs() + 5 * 60_000).toISOString(), next = new Date(d.nowMs() + Math.min(240, 15 * 2 ** doc.scan_attempts) * 60_000).toISOString();
-      if ((await d.db.update('careers_application_documents', `id=eq.${doc.id}&scan_status=eq.pending&or=(scan_locked_until.is.null,scan_locked_until.lt.${now})`, { scan_locked_until: lease, scan_next_attempt_at: next })) !== 1) continue;
+      if ((await d.db.update('careers_application_documents', `id=eq.${doc.id}&released_at=is.null&or=(scan_locked_until.is.null,scan_locked_until.lt.${now})`, { scan_locked_until: lease, scan_next_attempt_at: next })) !== 1) continue;
       try { const outcome = await processDocument(d, doc); if (outcome === 'retry') failed += 1; else processed += 1; } catch { failed += 1; }
     }
     return { processed, failed };
