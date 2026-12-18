@@ -54,3 +54,15 @@ Supabase Pro, in the nine points required for any paid recommendation:
 ## 6. Summary
 
 Additional recurring cost in production as currently estimated: about USD 25 a month (USD 300 a year), all of it Supabase Pro, unapproved and subject to verification. During development: USD 0.
+
+## Stage 4.1 (17–18 Dec 2026)
+
+Actual additional expenditure: **USD 0**. Nothing provisioned, subscribed or activated. Cloudflare's public Turnstile test keys were called three times from the sandbox (no account, no cost).
+
+Proposed future expenditure, each needing Elias's explicit approval (details and the nine points: `docs/careers/scanner-feasibility.md`):
+
+| Item | Expected | Ceiling | Status |
+| --- | --- | --- | --- |
+| Google Cloud Run inspection service, on demand, `us-east4` | USD 0 per month within the free allowance at 100, 500 and 1,000 CVs per month | About USD 2 per month without the allowance at 1,000 CVs; hard bound about USD 76 per month with maximum instances 1 | Not approved; needs a billing account |
+| Cloudflare Turnstile | USD 0 (free plan) | — | Not created |
+| Supabase Pro before launch (already recorded) | From USD 25 per month | — | Not approved |

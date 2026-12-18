@@ -18,7 +18,7 @@ export type ErrorCode = 'required' | 'tooLong' | 'name' | 'email' | 'phone' | 'l
 export type FieldErrors = Partial<Record<FieldKey, ErrorCode>>;
 
 export const emptyValues: ApplicationValues = { firstName: '', lastName: '', email: '', phone: '', location: '', position: '', linkedin: '', comments: '' };
-export const limits: Record<keyof ApplicationValues, number> = { firstName: 100, lastName: 100, email: 254, phone: 40, location: 200, position: 200, linkedin: 300, comments: 2000 };
+export const limits: Record<keyof ApplicationValues, number> = { firstName: 100, lastName: 100, email: 254, phone: 40, location: 160, position: 160, linkedin: 300, comments: 2000 };
 export const fieldOrder: FieldKey[] = ['firstName', 'lastName', 'email', 'phone', 'location', 'position', 'linkedin', 'cv', 'comments', 'consent'];
 
 const length = (value: string) => Array.from(value).length;

@@ -41,9 +41,9 @@ SELECT pg_temp.test('C04', $t$  -- a valid fictional application: everything is 
  PERFORM pg_temp.sv('ref', 's', pg_temp.sq('i'));
  PERFORM pg_temp.c((SELECT v FROM ids WHERE k='ref') ~ '^APP-[0-9]{4}-[0-9A-F]{10}$', 'reference '||(SELECT v FROM ids WHERE k='ref'));
  PERFORM pg_temp.sv('a', 's', $q$select id from public.careers_applications where reference='{ref}'$q$);
- PERFORM pg_temp.eq('s', $q$select concat_ws('|', status, match_status, source, language, submitted_email_normalized, (candidate_id is not null), (matched_candidate_id is null), (repeat_of is null), job_id) from public.careers_applications where id='{a}'$q$, 'new|new|web_form|en|ana.c@example.invalid|true|true|true|{jo}');
- PERFORM pg_temp.eq('s', $q$select concat_ws('|', c.first_name, c.email_normalized, c.talent_pool, c.identity_verified, c.source) from public.careers_candidates c join public.careers_applications a on a.candidate_id=c.id where a.id='{a}'$q$, 'Ana|ana.c@example.invalid|false|false|application');
- PERFORM pg_temp.eq('s', $q$select concat_ws('|', d.bucket, d.inspection_status, d.scan_status, d.size_bytes, d.original_filename, (d.sha256=repeat('c',64)), (d.storage_path=i.storage_path), (d.released_at is null)) from public.careers_application_documents d, public.careers_upload_intents i where d.application_id='{a}' and i.id='{i}'$q$, 'careers-cv-quarantine|pending|pending|2048|cv.pdf|true|true|true');
+ PERFORM pg_temp.eq('s', $q$select concat_ws('|', status, match_status, source, language, submitted_email_normalized, (candidate_id is not null), (matched_candidate_id is null), (repeat_of is null), job_id) from public.careers_applications where id='{a}'$q$, 'new|new|web_form|en|ana.c@example.invalid|t|t|t|{jo}');
+ PERFORM pg_temp.eq('s', $q$select concat_ws('|', c.first_name, c.email_normalized, c.talent_pool, c.identity_verified, c.source) from public.careers_candidates c join public.careers_applications a on a.candidate_id=c.id where a.id='{a}'$q$, 'Ana|ana.c@example.invalid|f|f|application');
+ PERFORM pg_temp.eq('s', $q$select concat_ws('|', d.bucket, d.inspection_status, d.scan_status, d.size_bytes, d.original_filename, (d.sha256=repeat('c',64)), (d.storage_path=i.storage_path), (d.released_at is null)) from public.careers_application_documents d, public.careers_upload_intents i where d.application_id='{a}' and i.id='{i}'$q$, 'careers-cv-quarantine|pending|pending|2048|cv.pdf|t|t|t');
  PERFORM pg_temp.eq('s', $q$select string_agg(purpose||':'||action||':'||provenance||':'||language||':'||(notice_id='{N}')||':'||(candidate_id is not null), ',' order by purpose) from public.careers_consents where application_id='{a}'$q$, 'recruitment:granted:web_form:en:true:true,talent_pool:declined:web_form:en:true:true');
  PERFORM pg_temp.eq('s', $q$select (consumed_at is not null and payload_sha256 is not null)::text from public.careers_upload_intents where id='{i}'$q$, 'true');
  PERFORM pg_temp.eq('s', $q${EV} application_id='{a}'$q$, 'consent_declined,consent_granted,document_received,submitted');
@@ -92,9 +92,9 @@ SELECT pg_temp.test('C06', $t$  -- repeated and duplicate submissions
  -- a separate, deliberate second application by the same email: accepted, flagged, never merged or overwritten
  PERFORM pg_temp.op('j'); PERFORM pg_temp.sv('ref2', 's', pg_temp.sq('j', '{"email":" DUP@example.invalid ","first_name":"Someone","last_name":"Else","phone":"+1 000 000 0000"}'));
  PERFORM pg_temp.c((SELECT v FROM ids WHERE k='ref2') ~ '^APP-' AND (SELECT v FROM ids WHERE k='ref2') <> (SELECT v FROM ids WHERE k='ref'), 'second application '||(SELECT v FROM ids WHERE k='ref2'));
- PERFORM pg_temp.eq('s', $q$select concat_ws('|', b.match_status, (b.candidate_id is null), (b.matched_candidate_id = a.candidate_id), (b.repeat_of = a.id), b.submitted_first_name) from public.careers_applications b, public.careers_applications a where b.reference='{ref2}' and a.reference='{ref}'$q$, 'suggested|true|true|true|Someone');
+ PERFORM pg_temp.eq('s', $q$select concat_ws('|', b.match_status, (b.candidate_id is null), (b.matched_candidate_id = a.candidate_id), (b.repeat_of = a.id), b.submitted_first_name) from public.careers_applications b, public.careers_applications a where b.reference='{ref2}' and a.reference='{ref}'$q$, 'suggested|t|t|t|Someone');
  PERFORM pg_temp.eq('s', $q$select count(*)||' '||string_agg(first_name||' '||phone, ',') from public.careers_candidates where email_normalized='dup@example.invalid'$q$, '1 Ana +52 55 0000 0000');
- PERFORM pg_temp.eq('s', $q$select string_agg(purpose||':'||action||':'||(candidate_id is null), ',' order by purpose) from public.careers_consents o join public.careers_applications b on b.id=o.application_id where b.reference='{ref2}'$q$, 'recruitment:granted:true,talent_pool:declined:true');
+ PERFORM pg_temp.eq('s', $q$select string_agg(o.purpose||':'||o.action||':'||(o.candidate_id is null), ',' order by o.purpose) from public.careers_consents o join public.careers_applications b on b.id=o.application_id where b.reference='{ref2}'$q$, 'recruitment:granted:true,talent_pool:declined:true');
  PERFORM pg_temp.ne('two simultaneous finalizations of one attempt and of one email NOT EXECUTED: a rolled-back rehearsal is a single session (isolated database: passed with separate connections)');
  END;
 $t$);
@@ -136,7 +136,7 @@ SELECT pg_temp.test('C09', $t$  -- anonymized applications: one-way, complete, a
  PERFORM pg_temp.f('aA', $q$update public.careers_applications set anonymized_at=now() where id='{a}'$q$, 'permission denied');
  PERFORM pg_temp.er('a');
  PERFORM pg_temp.x('s', $q$update public.careers_applications set anonymized_at=now()-interval '1 year' where id='{a}'$q$);   -- the caller removes nothing itself
- PERFORM pg_temp.eq('s', $q$select concat_ws('|', (anonymized_at=now()), coalesce(submitted_first_name, submitted_last_name, submitted_email, submitted_email_normalized, submitted_phone, submitted_location, submitted_position, submitted_linkedin_url, comments, '<all empty>')) from public.careers_applications where id='{a}'$q$, 'true|<all empty>');
+ PERFORM pg_temp.eq('s', $q$select concat_ws('|', (anonymized_at=now()), coalesce(submitted_first_name, submitted_last_name, submitted_email, submitted_email_normalized, submitted_phone, submitted_location, submitted_position, submitted_linkedin_url, comments, '<all empty>')) from public.careers_applications where id='{a}'$q$, 't|<all empty>');
  FOREACH cv SLICE 1 IN ARRAY ARRAY[['submitted_first_name',$q$'Ana'$q$],['submitted_last_name',$q$'F'$q$],['submitted_email',$q$'ana@example.invalid'$q$],['submitted_phone',$q$'1'$q$],['submitted_location',$q$'x'$q$],
   ['submitted_position',$q$'x'$q$],['submitted_linkedin_url',$q$'https://x'$q$],['comments',$q$'x'$q$],['anonymized_at','null'],['anonymized_at',$q$now()-interval '1 day'$q$],['candidate_id',$q$'{oc}'$q$],['matched_candidate_id',$q$'{oc}'$q$]] LOOP
   PERFORM pg_temp.f('s', format($q$update public.careers_applications set %s=%s where id='{a}'$q$, cv[1], cv[2]), 'cannot regain personal information');
@@ -168,7 +168,7 @@ SELECT pg_temp.test('C10', $t$  -- anonymized candidates, and the note redaction
  PERFORM pg_temp.f('aA', $q$update public.careers_candidates set anonymized_at=now() where id='{g}'$q$, 'permission denied');
  PERFORM pg_temp.er('g', 'candidate_id');
  PERFORM pg_temp.x('s', $q$update public.careers_candidates set anonymized_at=now() where id='{g}'$q$);
- PERFORM pg_temp.eq('s', $q$select concat_ws('|', (anonymized_at=now()), talent_pool, coalesce(first_name, last_name, email, email_normalized, phone, phone_normalized, current_location, current_position, linkedin_url, retention_exception_note, '<all empty>')) from public.careers_candidates where id='{g}'$q$, 'true|false|<all empty>');
+ PERFORM pg_temp.eq('s', $q$select concat_ws('|', (anonymized_at=now()), talent_pool, coalesce(first_name, last_name, email, email_normalized, phone, phone_normalized, current_location, current_position, linkedin_url, retention_exception_note, '<all empty>')) from public.careers_candidates where id='{g}'$q$, 't|f|<all empty>');
  FOREACH cv SLICE 1 IN ARRAY ARRAY[['first_name',$q$'Ana'$q$],['last_name',$q$'F'$q$],['email',$q$'ana@example.invalid'$q$],['phone',$q$'1'$q$],['current_location',$q$'x'$q$],['current_position',$q$'x'$q$],
   ['linkedin_url',$q$'https://x'$q$],['retention_exception_note',$q$'x'$q$],['talent_pool','true'],['anonymized_at','null'],['merged_into',$q$'{tg}'$q$],['identity_verified','true']] LOOP
   PERFORM pg_temp.f('s', format($q$update public.careers_candidates set %s=%s where id='{g}'$q$, cv[1], cv[2]), 'cannot regain personal information');
@@ -195,7 +195,7 @@ SELECT pg_temp.test('C11', $t$  -- candidate links can never form a loop
  PERFORM pg_temp.cand('ca', 'a@example.invalid'); PERFORM pg_temp.cand('cb', 'b@example.invalid'); PERFORM pg_temp.cand('cc', 'c@example.invalid'); PERFORM pg_temp.cand('cd', 'd@example.invalid');
  PERFORM pg_temp.f('aA', $q$update public.careers_candidates set merged_into='{ca}' where id='{ca}'$q$, '');
  PERFORM pg_temp.f('aA', $q$update public.careers_candidates set merged_into=gen_random_uuid() where id='{ca}'$q$, 'only into an active, unmerged candidate');
- PERFORM pg_temp.f('aE', $q$update public.careers_candidates set merged_into='{cb}' where id='{ca}'$q$, '');
+ PERFORM pg_temp.eq('aE', $q$with u as (update public.careers_candidates set merged_into='{cb}' where id='{ca}' returning 1) select count(*) from u$q$, '0');
  PERFORM pg_temp.x('aA', $q$update public.careers_candidates set merged_into='{cb}' where id='{ca}'$q$);
  PERFORM pg_temp.f('aA', $q$update public.careers_candidates set merged_into='{ca}' where id='{cb}'$q$, 'only into an active, unmerged candidate');          -- two-step loop
  PERFORM pg_temp.f('aA', $q$update public.careers_candidates set merged_into='{cc}' where id='{cb}'$q$, 'others were merged into cannot itself be merged'); -- chain
@@ -206,7 +206,7 @@ SELECT pg_temp.test('C11', $t$  -- candidate links can never form a loop
  PERFORM pg_temp.f('s', $q$insert into public.careers_applications(job_id,candidate_id,submitted_first_name) values('{jo}','{ca}','Ana')$q$, 'cannot be linked to an anonymized or merged candidate');
  PERFORM pg_temp.sv('a', 's', $q$insert into public.careers_applications(job_id,matched_candidate_id,match_status,submitted_first_name) values('{jo}','{cd}','suggested','Ana') returning id$q$);
  PERFORM pg_temp.x('aA', $q$update public.careers_candidates set merged_into='{cb}' where id='{cd}'$q$);
- PERFORM pg_temp.f('aA', $q$update public.careers_applications set candidate_id='{cd}', match_status='confirmed' where id='{a}'$q$, '');                    -- the suggestion has since been merged away
+ PERFORM pg_temp.f('aA', $q$update public.careers_applications set candidate_id='{cd}', match_status='confirmed' where id='{a}'$q$, 'cannot be linked to an anonymized or merged candidate');                    -- the suggestion has since been merged away
  PERFORM pg_temp.eq('s', $q$select count(*) from public.careers_candidates c where c.merged_into is not null and exists (select 1 from public.careers_candidates t where t.id=c.merged_into and t.merged_into is not null)$q$, '0');
  PERFORM pg_temp.ne('two opposite merges at the same moment NOT EXECUTED: single session (isolated database: passed with separate connections)');
 $t$);
@@ -224,7 +224,7 @@ SELECT pg_temp.test('C12', $t$  -- download grants: no direct write; use only wi
  PERFORM pg_temp.eq('aO', pg_temp.ug('g'), 'refused');                                       -- a signed-in account without a Careers role
  PERFORM pg_temp.f('n', pg_temp.ug('g'), 'permission denied'); PERFORM pg_temp.f('s', pg_temp.ug('g'), 'permission denied'); PERFORM pg_temp.f('sE', pg_temp.ug('g'), 'permission denied');
  PERFORM pg_temp.eq('s', $q$select (used_at is null)::text from public.careers_download_grants where id='{g}'$q$, 'true');
- PERFORM pg_temp.eq('aE', $q$select concat_ws('|', r->>'ok', r->>'grant_id', r->>'document_id', r->>'application_id', (r ? 'storage_path')) from public.careers_use_download_grant(repeat('g',40)) r$q$, 'true|{g}|{a_d}|{a}|false');
+ PERFORM pg_temp.eq('aE', $q$select concat_ws('|', r->>'ok', r->>'grant_id', r->>'document_id', r->>'application_id', (r ? 'storage_path')) from public.careers_use_download_grant(repeat('g',40)) r$q$, 'true|{g}|{a_d}|{a}|f');
  PERFORM pg_temp.eq('s', $q$select string_agg(event_type||':'||actor_user_id, ',' order by event_type) from public.careers_application_events where application_id='{a}' and event_type like 'cv_download%'$q$, 'cv_download_authorized:{E},cv_download_started:{E}');
  PERFORM pg_temp.eq('aE', pg_temp.ug('g'), 'refused');                                       -- second use
  PERFORM pg_temp.eq('s', $q$select count(*) from public.careers_application_events where application_id='{a}' and event_type='cv_download_started'$q$, '1');
@@ -255,7 +255,7 @@ SELECT pg_temp.test('C13', $t$  -- security results: each bound to the checksum 
  PERFORM pg_temp.x('s', $q${U}scan_status='pending' where id='{d}'$q$);                                           -- queued again by the backend
  PERFORM pg_temp.eq('s', pg_temp.rc('d', repeat('d',64), 'rejected', 'clean'), 'passed clean true');             -- same document, both passed; the stored inspection result is final
  PERFORM pg_temp.eq('s', pg_temp.rc('d', repeat('d',64), 'passed', 'infected'), 'passed clean true');            -- repeated or contradicting later result changes nothing
- PERFORM pg_temp.eq('s', $q$select concat_ws('|', inspection_engine, scan_engine, (inspection_sha256=sha256), (scan_sha256=sha256), scan_attempts, bucket, (released_at is null)) from public.careers_application_documents where id='{d}'$q$, 'pdf-structure-v1|clamav-1.5|true|true|2|careers-cv-quarantine|true');
+ PERFORM pg_temp.eq('s', $q$select concat_ws('|', inspection_engine, scan_engine, (inspection_sha256=sha256), (scan_sha256=sha256), scan_attempts, bucket, (released_at is null)) from public.careers_application_documents where id='{d}'$q$, 'pdf-structure-v1|clamav-1.5|t|t|2|careers-cv-quarantine|t');
  PERFORM pg_temp.f('aA', $q${U}{REL} where id='{d}'$q$, 'permission denied'); PERFORM pg_temp.f('aE', $q${U}{REL} where id='{d}'$q$, 'permission denied');
  PERFORM pg_temp.x('s', $q${U}{REL} where id='{d}'$q$);
  PERFORM pg_temp.eq('s', $q${EV} application_id='{a}' and event_type like 'document_%'$q$, 'document_inspection_passed,document_received,document_released,document_scan_clean,document_scan_failed,document_scan_pending');

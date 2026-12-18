@@ -140,3 +140,50 @@ Limitations and dependencies for later packages:
 Carried forward unchanged: sections A–F, tests 06, 20, 30, 39, B17, security advisor findings, External vacancy publication browser workflow, screen-reader testing, analytics protection.
 
 Addendum, 17 Dec 2026 (preview access). The Lovable preview is a built copy of the site (`vite build --mode development`), not the development server, so `/dev/recruiter-preview` and `/dev/application-preview` answered "not found" there. Both now open when the build is a development-server or preview-mode build **and** the address is a local or Lovable preview address (`src/lib/dev-preview.ts`). Checked by building both ways: the production build (`vite build`) contains no fixture text and its `/dev/*` routes throw "not found" unconditionally; the preview-mode build contains the previews behind the address check. Test 37 stays PARTIAL until the response is seen on a published address.
+
+Addendum, 18 Dec 2026 (Package 3 follow-up, recorded with Stage 4.1; no new development).
+
+- **Count reconciled.** The Package 3 report said "30 PASS, 8 PARTIAL". The table above is the record and contains 38 tests: **31 PASS and 7 PARTIAL (6, 7, 8, 29, 32, 33, 37)**. The reported totals were a counting error; no result was changed or added.
+- **Visual acceptance by Elias (manual, hosted portal and previews):** administrator sign-in; the Applications empty state on hosted; Table and Kanban; application detail; the Editor interface (fictional-data preview). On that evidence tests **7 and 8 are PASS (visual, by Elias)**. Current totals: **33 PASS, 5 PARTIAL (6, 29, 32, 33, 37)**.
+- Evidence levels stay separate: visual acceptance (Elias); mocked browser tests in the preview; isolated database tests (19 checks); hosted read-only verification; **signed-in hosted tests that change data: none executed** (6, 29 and the write half of 33 remain open, L7).
+- Preview routing corrected (addendum above). Production-build exclusion: evidence is the build contents reported on 17 Dec; **the response of `/dev/*` on a newly published address is still unchecked** (37).
+- The independent code review of Package 3 covered only the last three changed files; that limited scope is carried forward.
+- Spanish terms accepted by Elias: Por contrato, Temporal, Prácticas profesionales.
+- L4 (notes on anonymized applications) is closed by Migration C once it is installed.
+
+## H. Stage 4.1 — Secure application foundation (17–18 Dec 2026)
+
+Nothing executed on hosted: fingerprint `797c01db22ed77be5be29cf5815090b2 (590 lines)`, vacancy `external:draft` (`d298c709…`), switch `SELECT false`, 0 applications, 0 buckets, functions not deployed (404). Details: `migration-c-proposal.md`, `scanner-feasibility.md`.
+
+Evidence levels: **DB** = isolated hosted-like database, real roles, row security and triggers (single-session rehearsal `tests/careers/hosted_c/`, and `tests/careers/apply/` over separate connections in real time); **MOCK** = file store, bot check or inspection service replaced by a controlled stand-in; **LIVE-TEST-KEYS** = Cloudflare's public dummy keys; **Hosted** = read-only.
+
+| Group | Test | Result | Evidence |
+| --- | --- | --- | --- |
+| Database | Migration A and B regression (01–34, 40, 41, E01–E12, X1–X3, adapted as listed in `adapt.py`) | PASS, with 06, 20, 30 partial as before | DB |
+| Database | Staff permissions, vacancy lifecycle, confidentiality rules | PASS | DB (E01–E12, 08, 09) |
+| Database | Native switch off by default: nothing opens, submits or publishes | PASS | DB (C02, C14, A09); Hosted |
+| Database | Direct unauthorized mutation attempts | PASS | DB (C01, C09, C12, C13, D04, C03) |
+| Database | Anonymized-record protection (applications, candidates, notes, documents, consents, links) | PASS | DB (C09, C10) |
+| Database | Recruiter note restrictions | PASS | DB (C09, C10; recruiter suite 19/19 with Migration C) |
+| Database | Atomic application and consent creation; rollback on partial failure | PASS | DB (C04, C07, A01, U04) |
+| Database | Candidate identity relationships (no merge, no loop) | PASS | DB (C06, C11, A07, C02 concurrent) |
+| Database | Download grant manipulation prevented | PASS | DB (C12; ten simultaneous uses, C01 of the backend suite) |
+| Database | Document security state protection | PASS | DB (C13, 33, 34) |
+| Processing | Valid application; missing fields; invalid lengths | PASS | DB + MOCK store (A01, A02, C05) |
+| Processing | Invalid or inactive notice; notice changed during the session; missing consent; optional consent declined | PASS | DB (A03, A04, C05) |
+| Processing | Duplicate retry; concurrent finalization; lost-response retry | PASS | DB, separate connections (A05, A06, A07) |
+| Processing | Closed, external vacancy; switch off; closure between start and finalization | PASS | DB (A08, A09, C03, C08) |
+| Processing | Expired vacancy; expiry between start and finalization | PASS in the isolated database in real time; **NOT EXECUTED in the single-session rehearsal** | DB (A08) |
+| Upload | Authorized upload; unauthorized path; overwrite; missing upload; oversized; invalid content | PASS | **MOCK store** (U01, U02) |
+| Upload | Expired authorization; repeated authorization; abandoned uploads; database failure after upload; finalization retry | PASS | DB + **MOCK store** (U03, U04, U05) |
+| Abuse | Invalid, expired or replayed bot token; verification unavailable | PASS | **MOCK** transport (B01, B02); LIVE-TEST-KEYS (B03) |
+| Abuse | Concurrent rate-limit requests; rate-limit failure; excessive outstanding uploads | PASS | DB, separate connections (B04, B05) |
+| Release | Inspection passed but scan missing; scan passed but inspection missing; both passed for the same document | PASS | DB + **MOCK scanner and store** (D01, D02, C13) |
+| Release | Mismatched checksum; replaced document; failed scanner; unknown result; unauthorized result; rejected or removed document | PASS | DB + **MOCK scanner and store** (D02, D03, D04, C13) |
+| Release | Concurrent grant use | PASS | DB, separate connections |
+| Hosted | Rollback rehearsal of Migration C | NOT EXECUTED (not authorized) | — |
+| Hosted | Real bucket behaviour (signed upload, size limit, no overwrite), deployed functions, real Turnstile widget, real scanner | NOT EXECUTED (not authorized, not provisioned) | — |
+
+Totals: 22 PASS, 1 PASS with a single-session limitation, 2 NOT EXECUTED, 0 FAIL. No mocked test counts as acceptance of live infrastructure.
+
+Carried forward unchanged, to be closed on hosted with fictional data before any real candidate data: **06, 20, 30, 39, B17**, plus from this stage the single-session parts of C06, C08, C11, C12. Also open: sections A–G, security advisor findings, External publication browser workflow, screen-reader testing, analytics protection, production response of `/dev/*`, limited review scope of Package 3, approved Privacy Notice, careers@sync-talent.io, legal review of consent wording and retention.

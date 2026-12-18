@@ -16,7 +16,7 @@ describe('candidate application rules', () => {
     expect(normalize({ ...good, firstName: '  Ana  ' }).firstName).toBe('Ana');
   });
   it('enforces the length limits', () => {
-    expect(validateApplication({ ...good, firstName: 'a'.repeat(101), location: 'b'.repeat(201), position: 'c'.repeat(201), comments: 'd'.repeat(2001), email: `${'e'.repeat(250)}@x.org` }, pdf, true)).toEqual({ firstName: 'tooLong', location: 'tooLong', position: 'tooLong', comments: 'tooLong', email: 'tooLong' });
+    expect(validateApplication({ ...good, firstName: 'a'.repeat(101), location: 'b'.repeat(161), position: 'c'.repeat(161), comments: 'd'.repeat(2001), email: `${'e'.repeat(250)}@x.org` }, pdf, true)).toEqual({ firstName: 'tooLong', location: 'tooLong', position: 'tooLong', comments: 'tooLong', email: 'tooLong' });
     expect(validateApplication({ ...good, firstName: 'a'.repeat(100), comments: 'd'.repeat(2000) }, pdf, true)).toEqual({});
   });
   it('supports international names', () => {

@@ -1,0 +1,56 @@
+// Internal maintenance: abandoned uploads and the inspection queue. Each run takes the run-register lock, has a hard
+// deadline shorter than its lock, and re-checks that it still owns the lock before every item.
+import type { Db, Log, Store } from './ports.ts';
+import { processDocument, type DocDeps } from './scanner.ts';
+
+export interface HouseDeps { db: Db; store: Store; quarantineBucket: string; log: Log; nowMs(): number }
+// A signed upload address stays valid for two hours after it is issued, whatever the attempt's own lifetime. An attempt
+// is therefore treated as abandoned only after 135 minutes: by then nothing can arrive at its location any more.
+export const ABANDONED_AFTER_MINUTES = 135;
+
+async function run(d: HouseDeps, job: string, lockSeconds: number, work: (alive: () => Promise<boolean>) => Promise<{ processed: number; failed: number }>) {
+  const id = await d.db.rpc<string | null>('careers_job_start', { p_job: job, p_max_runtime: `${lockSeconds} seconds` });
+  if (!id) return { ran: false, processed: 0, failed: 0 };   // another run is active
+  const deadline = d.nowMs() + (lockSeconds - 15) * 1000;
+  const alive = async () => d.nowMs() < deadline && (await d.db.select('careers_job_runs', `select=id&id=eq.${id}&finished_at=is.null&lock_expires_at=gt.now`)).length === 1;
+  let result = { processed: 0, failed: 0 }, ok = true;
+  try { result = await work(alive); } catch { ok = false; d.log('housekeeping_error', { job }); }
+  await d.db.rpc('careers_job_finish', { p_run: id, p_succeeded: ok && result.failed === 0, p_processed: result.processed, p_failed: result.failed, p_error_code: ok ? null : 'run_error' });
+  return { ran: true, ...result };
+}
+
+export function cleanupAbandonedUploads(d: HouseDeps, batch = 50) {
+  return run(d, 'upload_cleanup', 120, async (alive) => {
+    const cutoff = new Date(d.nowMs() - ABANDONED_AFTER_MINUTES * 60_000).toISOString();
+    const rows = await d.db.select<{ id: string; storage_path: string }>('careers_upload_intents', `select=id,storage_path&consumed_at=is.null&removed_at=is.null&created_at=lt.${cutoff}&order=created_at.asc&limit=${batch}`);
+    let processed = 0, failed = 0;
+    for (const row of rows) {
+      if (!(await alive())) break;
+      try {
+        await d.store.remove(d.quarantineBucket, [row.storage_path]);                                             // harmless if nothing was uploaded
+        processed += await d.db.update('careers_upload_intents', `id=eq.${row.id}&consumed_at=is.null&removed_at=is.null`, { removed_at: new Date(d.nowMs()).toISOString() });
+      } catch { failed += 1; }
+    }
+    return { processed, failed };
+  });
+}
+
+export function inspectPendingDocuments(d: HouseDeps & DocDeps, batch = 5) {
+  return run(d, 'scan_retry', 300, async (alive) => {
+    if (!d.scanner) return { processed: 0, failed: 0 };
+    const now = new Date(d.nowMs()).toISOString();
+    // Failed scans are queued again a bounded number of times (the database caps attempts at 12; this stops at 5).
+    await d.db.update('careers_application_documents', `scan_status=eq.failed&scan_attempts=lt.5&deleted_at=is.null&released_at=is.null&scan_next_attempt_at=lte.${now}`, { scan_status: 'pending' });
+    const docs = await d.db.select<{ id: string; storage_path: string; sha256: string; size_bytes: number; scan_attempts: number }>('careers_application_documents',
+      `select=id,storage_path,sha256,size_bytes,scan_attempts&scan_status=eq.pending&inspection_status=neq.rejected&deleted_at=is.null&released_at=is.null&scan_next_attempt_at=lte.${now}&or=(scan_locked_until.is.null,scan_locked_until.lt.${now})&order=scan_next_attempt_at.asc&limit=${batch}`);
+    let processed = 0, failed = 0;
+    for (const doc of docs) {
+      if (!(await alive())) break;
+      // Per-document lease with back-off, so a crash or a second worker cannot process the same file at the same time.
+      const lease = new Date(d.nowMs() + 5 * 60_000).toISOString(), next = new Date(d.nowMs() + Math.min(240, 15 * 2 ** doc.scan_attempts) * 60_000).toISOString();
+      if ((await d.db.update('careers_application_documents', `id=eq.${doc.id}&scan_status=eq.pending&or=(scan_locked_until.is.null,scan_locked_until.lt.${now})`, { scan_locked_until: lease, scan_next_attempt_at: next })) !== 1) continue;
+      try { const outcome = await processDocument(d, doc); if (outcome === 'retry') failed += 1; else processed += 1; } catch { failed += 1; }
+    }
+    return { processed, failed };
+  });
+}

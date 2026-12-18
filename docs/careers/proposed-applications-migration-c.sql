@@ -87,10 +87,9 @@ BEGIN
   IF NEW.status IS DISTINCT FROM OLD.status THEN NEW.status_changed_at = now(); END IF;
  END IF;
  -- Migration C: an application is never linked to an anonymized or merged candidate.
- IF (TG_OP = 'INSERT' OR NEW.candidate_id IS DISTINCT FROM OLD.candidate_id OR NEW.matched_candidate_id IS DISTINCT FROM OLD.matched_candidate_id)
-    AND EXISTS (SELECT 1 FROM public.careers_candidates AS c WHERE c.id IN (NEW.candidate_id, NEW.matched_candidate_id)
-                AND (c.anonymized_at IS NOT NULL OR c.merged_into IS NOT NULL)
-                AND (TG_OP = 'INSERT' OR c.id IS DISTINCT FROM OLD.candidate_id) AND (TG_OP = 'INSERT' OR c.id IS DISTINCT FROM OLD.matched_candidate_id)) THEN
+ IF EXISTS (SELECT 1 FROM public.careers_candidates AS c WHERE (c.anonymized_at IS NOT NULL OR c.merged_into IS NOT NULL)
+            AND ((c.id = NEW.candidate_id AND (TG_OP = 'INSERT' OR NEW.candidate_id IS DISTINCT FROM OLD.candidate_id))
+              OR (c.id = NEW.matched_candidate_id AND (TG_OP = 'INSERT' OR NEW.matched_candidate_id IS DISTINCT FROM OLD.matched_candidate_id)))) THEN
   RAISE EXCEPTION 'An application cannot be linked to an anonymized or merged candidate';
  END IF;
  NEW.updated_at = now(); NEW.updated_by = public.careers_actor(); RETURN NEW;
@@ -142,8 +141,10 @@ BEGIN
  IF TG_TABLE_NAME = 'careers_application_notes' THEN
   IF current_user <> 'service_role' THEN NEW.id = gen_random_uuid(); NEW.author_user_id = public.careers_actor(); NEW.created_at = now(); END IF;
   -- Migration C: no note on an anonymized application. The row lock makes a note wait for an erasure in progress.
-  PERFORM 1 FROM public.careers_applications AS a WHERE a.id = NEW.application_id AND a.anonymized_at IS NULL FOR SHARE;
-  IF NOT FOUND THEN RAISE EXCEPTION 'Notes cannot be added to an anonymized application'; END IF;
+  PERFORM 1 FROM public.careers_applications AS a WHERE a.id = NEW.application_id FOR SHARE;
+  IF EXISTS (SELECT 1 FROM public.careers_applications AS a WHERE a.id = NEW.application_id AND a.anonymized_at IS NOT NULL) THEN
+   RAISE EXCEPTION 'Notes cannot be added to an anonymized application';
+  END IF;
  ELSIF TG_TABLE_NAME = 'careers_consents' THEN
   IF current_user <> 'service_role' THEN NEW.id = gen_random_uuid(); NEW.recorded_by = public.careers_actor(); END IF;
   NEW.recorded_at = now();

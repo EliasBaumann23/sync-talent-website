@@ -1,0 +1,138 @@
+# Stage 4.1 — Migration C (application security hardening) and staged backend
+
+Prepared 17–18 Dec 2026. **Nothing in this document has been executed, created or deployed on the hosted project.**
+Proposal SQL: `docs/careers/proposed-applications-migration-c.sql` (490 lines, SHA-256 `8c246845f2ed050d14e9ba7c72eb377bf8ca6103543f30118af2ba0e93d406e3`).
+
+## 1. Hosted baseline (read-only, 17 Dec 2026 23:45 UTC and again 18 Dec 00:11 UTC)
+
+| Check | Result |
+| --- | --- |
+| Fingerprint | `797c01db22ed77be5be29cf5815090b2 (590 lines)` — equals the accepted baseline |
+| Existing vacancy | 1, `external:draft`, record checksum `d298c7094a4ea8024297754a52a64c36` (unchanged) |
+| Native switch | `SELECT false` |
+| Applications, candidates, documents, consents, notices, upload attempts, download grants, limit counters | 0 each |
+| Staff / accounts | `admin:true:e.baumann@sync-talent.io`; 1 account |
+| Storage buckets, storage policies, scheduler extensions | 0, none, 0 |
+| Edge Functions `careers-apply`, `careers-housekeeping` | HTTP 404 (not deployed) |
+| Region | Database address is in AWS `us-east-1` (N. Virginia), from Amazon's published address ranges; PostgreSQL 17.12 |
+
+No discrepancy. Existing objects are reused: no new table, no second limit, audit, consent or document mechanism.
+
+## 2. Migration C: what changes and why
+
+One transaction, fails if already applied, ends with assertions that abort everything if the end state is not exactly as designed.
+
+| Change | Security purpose (brief section) |
+| --- | --- |
+| `careers_upload_intents.token_sha256`, `.payload_sha256` | The browser proves ownership of a submission attempt with a random token (only its hash is stored); the submitted details are bound to the attempt so a retry returns the first result and a different payload is refused (5.5) |
+| `careers_application_documents.inspection_sha256`, `.scan_sha256` + 2 constraints | Each security result must name the checksum of the bytes actually examined and it must equal the document's own; a result for other bytes cannot be stored, by anyone (5.7) |
+| `careers_validate_application()` replaced | Anonymization is one-way, server-dated, needs a recorded erasure, and clears every personal field itself; afterwards no caller, backend included, can write a personal field or link back. No application may point to an anonymized or merged candidate (5.1, 5.5) |
+| `careers_validate_candidate()` replaced | Same for candidates. Merges stay flat with a row lock, so a loop of any length is impossible, also under simultaneous requests (5.1, 5.5) |
+| `careers_stamp_staff_row()` replaced | No note on an anonymized application (closes Package 3 limitation L4); no new consent for an anonymized person, only a withdrawal (5.1) |
+| `careers_guard_document()` replaced | No document for, and no release into, an anonymized application; a file name can only be replaced by `[redacted]` after anonymization; result checksums are part of the final result (5.1, 5.7) |
+| `careers_guard_download_grant()` replaced | Issue and use also require that the application is not anonymized (5.1, 5.6) |
+| Staff permission `UPDATE (used_at)` and policy `careers_grants_use_own` removed | Staff could mark their own grant as used by writing to the table, without the token and without a download (5.6) |
+| New `careers_use_download_grant(token)` + restricted role `sync_careers_grant_consumer` | The only way to use a grant: needs the secret token, acts for the signed-in staff member only, one answer for every refusal; the unchanged trigger re-checks staff status, expiry, single use and document. It is the one new SECURITY DEFINER function, needed because staff no longer hold the column permission; its owner cannot log in and can do nothing else (5.6, 5.8) |
+| New `careers_upload_intent_open(...)` (backend only) | Re-checks the vacancy and the switch, caps unfinished uploads per vacancy and in total, and chooses the storage location itself (5.3, section 7, section 10) |
+| New `careers_submit_application(...)` (backend only) | Candidate or match suggestion, application, document record and both consent records are written together or not at all; vacancy, switch, notice in force and required consent are re-checked at that moment; idempotent per attempt; same-email submissions are serialised and never merged (5.2–5.5) |
+| New `careers_record_document_checks(...)` (backend only) | Stores the two results independently, bound to the checksum; anything malformed or for other bytes is a failed attempt, never a result (5.7) |
+| `careers_role()` and `careers_actor()`: one extra execute permission each (for the restricted role) | Lets the unchanged trigger verify the staff member inside the new function. Granted as in the approved repair of 7 Dec 2026 (temporary inherit-only membership, removed in the same transaction) |
+
+Preserved (asserted in the migration and re-tested): owners, permissions, settings and triggers of the five replaced functions; every table's row security; no anonymous permission anywhere; no TRUNCATE for the backend; the native switch stays `false`; no row is changed.
+
+Function text checksums after Migration C (LF, isolated database): `careers_guard_document=cf5ba963e8ca3d1d31095f9fa001efab`, `careers_guard_download_grant=32a7f1a650ff17484b813bbda3ac9913`, `careers_stamp_staff_row=631c99856ba3ed7f79401976433b688f`, `careers_validate_application=e6f05007adffea890afc1327c1dfcc94`, `careers_validate_candidate=d6c5d2c191f05ffdb73730eeb312b8f1`, `careers_use_download_grant=f4fe58fe34fb22fbe07d9a9b4670c74c`, `careers_upload_intent_open=60e9a6e9ad30ae8acf27a8c685454e1c`, `careers_submit_application=6cdba6fe7d9a3f573e9e06956392de59`, `careers_record_document_checks=0383e21aaa8b1f8b34129e272d6285e1`.
+
+### Known limitations
+
+1. The backend key can still insert an application row directly (needed later for imports); the all-or-nothing guarantee is that of the controlled function, which is the only path the staged backend uses.
+2. Anonymization does not clear `careers_candidates.source_reference` (a permanent origin field) or `careers_data_requests.outcome_note` (Admin-only legal record). Both are free of candidate text by convention, not by rule.
+3. "Approved and active" notice means the newest row in force for the language. The table has no separate approval flag; an Admin inserting a row activates it. None exists on hosted.
+4. A withdrawal of consent may still be recorded for an anonymized record (non-personal legal trace).
+5. The released bucket keeps the installed name `careers-cv` (a database constraint names it); the brief's suggested `careers-cv-released` would need a schema change without a security benefit.
+6. Queued emails are not created by the submission function; that line is added with the email stage.
+7. The scheduler lock rule "a run that finishes after its lock expired is recorded as abandoned" (register B.4) is not in this migration; the staged maintenance code checks ownership before every item instead. To be closed with the schedules migration (the earlier draft `proposed-applications-migration-c-schedules.sql` becomes a later migration).
+8. A vacancy expiring during an upload, and every simultaneous-request rule, cannot be exercised in a rolled-back hosted rehearsal (single session, fixed clock). All passed in the isolated database with separate connections and real time.
+
+## 3. Private storage (prepared, not created)
+
+| | `careers-cv-quarantine` | `careers-cv` (released) |
+| --- | --- | --- |
+| Public | No | No |
+| Size limit / types | 10 MB / `application/pdf` (supplementary only) | 10 MB / `application/pdf` |
+| Storage policies | **None** | **None** |
+| Who can write | The browser, to the one object the backend signed for that attempt; the backend | The backend only, after both results are stored for the same checksum |
+| Who can read | The backend only | The backend only; staff through the logged download function (Stage 4.3) |
+| Object name | `<random uuid>/<random uuid>` chosen by the database; no name, email or file name | Same path as in quarantine |
+
+With no policy on either bucket, no anonymous or staff session can list, read, write or overwrite anything; only the service key inside the functions can. Creation is two calls of the bucket tool with these values, at the approved time.
+
+Upload mechanism: a signed upload address for exactly one object. Verified from Supabase's documentation ([reference](https://supabase.com/docs/reference/javascript/file-buckets-createsigneduploadurl), [upload FAQ](https://supabase.com/docs/guides/storage/uploads/faq), read 17 Dec 2026): it is valid for 2 hours, the lifetime cannot be shortened, a single address cannot be revoked, and overwriting is only possible if the address was created with the overwrite option (it is not). Consequences built in: the attempt itself expires after 15 minutes in the database; a second upload to the same object is refused; an attempt counts as "unfinished" for 135 minutes and is only then cleaned up, so nothing can arrive after cleanup; an uploaded object is neither an application nor an approved document until finalization re-reads it, checks size and PDF frame, and computes its SHA-256. **Not verified against a live bucket** (none exists): Stage 4.2.
+
+Cleanup: `careers-housekeeping` task `upload_cleanup` removes the object and marks the attempt for every attempt older than 135 minutes that was never finalized; a file that fails the basic check at finalization is removed at once and its attempt closed.
+
+## 4. Staged backend (source only, outside `supabase/functions/` so it cannot be deployed by accident)
+
+| File | Content |
+| --- | --- |
+| `supabase/staged-functions/README.md` | Deployment steps, configuration block, secret names |
+| `careers-apply/index.ts` | Public endpoint: origin allowlist, size-capped body, wiring |
+| `careers-housekeeping/index.ts` | Internal endpoint: refuses every call without the scheduler secret |
+| `_shared/careers/apply.ts` | `context`, `start`, `finalize` |
+| `_shared/careers/validation.ts` | Server copy of the form's field rules, file-name cleaning, basic PDF frame check |
+| `_shared/careers/turnstile.ts` | Server-side Turnstile verification, fail closed |
+| `_shared/careers/scanner.ts` | Inspection contract, strict answer validation, release step |
+| `_shared/careers/housekeeping.ts` | Abandoned-upload cleanup, inspection queue with leases and bounded retries |
+| `_shared/careers/config.ts`, `ports.ts` | Limits and defaults; database client, hashing |
+
+Contract for the existing form (one endpoint, JSON, `POST`):
+
+| Step | Request | Answer |
+| --- | --- | --- |
+| `context` | `slug`, `language` | `accepting`, or `reason` (`closed`, `disabled`, `notice_unavailable`); the notice in force (`id`, `version`, `effective_from`, `public_url`) |
+| `start` | `slug`, `turnstile_token` | `attempt_id`, `attempt_token`, `expires_at`, `upload` (`url`, `token`, `PUT`, `application/pdf`, `max_bytes`) |
+| browser | uploads the PDF to `upload.url` | — |
+| `finalize` | `attempt_id`, `attempt_token`, `language`, `notice_id`, `recruitment_consent`, `talent_pool_consent`, `cv_filename`, `fields` (`first_name`, `last_name`, `email`, `phone`, `location`, `position`, `linkedin_url`, `comments`) | `reference` — means "received", never "safe" or "released" |
+
+Refusal codes (HTTP status): `invalid` 422 with field names, `consent_required` 422, `cv_invalid` 422, `cv_missing` 409, `closed` 409, `disabled` 409, `notice_changed` 409, `notice_unavailable` 409, `conflict` 409, `attempt_unknown` 404, `attempt_expired` 410, `bot_check_failed` 403, `rate_limited` 429, `busy` 503, `temporary` 503. For the form's three states: `closed` → closed; `disabled`, `notice_unavailable` → disabled; `notice_changed` → show the new notice and ask again; everything else → temporary, except `invalid`/`cv_invalid`, which name the field. The form's `SubmissionResult` type needs these two additions when it is connected (Stage 4.2). The form's length limits for location and position were aligned with the database (160; were 200).
+
+Never taken from the browser: storage path, application status, reference, timestamps, candidate link, security results, staff role.
+
+Idempotency: the attempt is the idempotency unit. Its key is generated and kept by the database; the browser holds only the attempt token. Finalizing twice with the same details returns the same reference; with different details, `conflict`; without the token, `attempt_unknown`. A new attempt by the same email is a separate application, flagged as a repeat and as a suggested match for an Admin; nothing is merged or overwritten and the visitor learns nothing.
+
+Request limits (initial values, changeable through the `CAREERS_LIMITS` secret without a code change; counters are keyed daily hashes, no address is stored, rows expire after two windows):
+
+| Limit | Value | Reason |
+| --- | --- | --- |
+| Form context per origin / global | 60 per 10 min / 3,000 per hour | Cheap read; generous |
+| Start per origin | 6 per 10 min and 20 per day | Several real applicants behind one office or mobile address still pass |
+| Start per vacancy / global | 60 per hour / 200 per hour | Bounds storage growth whatever the origin claims |
+| Finalize per origin / per attempt / global | 20 per 10 min / 6 per 10 min / 600 per hour | Allows retries after errors |
+| Invalid requests per origin | 15 per 10 min | Then every request from that origin is refused for the window |
+| Unfinished uploads per vacancy / total | 25 / 100 | At 10 MB each, at most 1 GB can sit in quarantine |
+
+If the counter cannot be reached, every request is refused (`temporary`). To verify on hosted in Stage 4.2: which request header carries the caller's address as set by the platform itself.
+
+Turnstile readiness: secret `CAREERS_TURNSTILE_SECRET`, allowed hostnames `CAREERS_ALLOWED_HOSTNAMES`, action `careers_apply`. No secret, a Cloudflare test secret, a timeout or an unreadable answer refuse every start. No widget exists; no secret was requested.
+
+## 5. Isolated test results (fictional data; nothing on hosted)
+
+| Suite | What is real / mocked | Result |
+| --- | --- | --- |
+| Rollback rehearsal on the hosted-like local database (`tests/careers/hosted_c/run_local.sh`), LF and CR+LF | Real database, real roles and row security; one session | 65 groups: **58 pass, 7 partial, 0 fail**. 14 Migration C groups (269 checks) + earlier tests 01–34, 40, 41, E01–E12, X1–X3 |
+| Staged backend (`tests/careers/apply/run.sh`) | Real database through the same API layer as hosted, separate connections, real time. **Mocked: file store, bot check, inspection service** | **28 of 28 pass**, incl. three live calls to Cloudflare's public test keys (dummy keys, no account) |
+| Recruiter workspace with Migration C applied | Real database | 19 of 19 pass |
+| Site unit tests | — | 47 pass; build OK |
+
+Partial in the single-session rehearsal (each has a part that needs separate sessions or passing time, marked NOT EXECUTED there and **passed in the isolated database**): C06 simultaneous finalizations and same-email submissions; C08 vacancy expiring during the upload; C11 opposite merges; C12 simultaneous grant uses (carries 39); 06 expired vacancy; 20 parallel limit hits; 30 parallel job starts (not re-run here).
+
+Earlier tests adapted for Migration C (`tests/careers/hosted_c/adapt.py` lists every change): fixtures that write a result directly now also write the checksum; tests 10 and 41 record an erasure before anonymizing; lists of privileged functions and column permissions name the new role; dropped because Migration C replaces what they tested: 35–39 → C12, 42 → C10, X4 → C01.
+
+Isolated fingerprint before `079d676c9e3efe971a873f45ce2ef6cb (703 lines)`, after Migration C `312860746531ea6df824a79d62fcb949 (720 lines)`, identical with LF and CR+LF. These are local values only; the hosted reference will be the hosted rehearsal's own "AFTER MIGRATION C" line.
+
+## 6. Hosted rollback rehearsal (prepared, not run)
+
+File `docs/careers/migration-c-hosted-rehearsal.sql` (1,483 lines, 163,465 bytes, LF, SHA-256 `f96767574ba94ff2ab81820fea2b993f4574ff355ff0c2c2d0daf80cf6eb6338`). It contains **four placeholders** (`REPLACE-WITH-TEMPORARY-…-ID`) and refuses to start with them (`REHEARSAL_NOT_STARTED`). No COMMIT, final statement always raises `REHEARSAL_RESULT`, trailing `ROLLBACK`; no trigger or row security is switched off; it refuses to start unless the fingerprint equals `797c01db… (590 lines)`.
+
+Needed for the run, after authorization: four temporary Auth accounts as for Migration B (Admin, Editor, signed-in outsider, Editor who is deactivated during the test), `rehearsal-c-*@example.invalid`, sign-in blocked, no email sent, deleted afterwards whatever the outcome. Then the final file is rebuilt with their ids (`tests/careers/hosted_c/build.sh`) and its checksum reported.
+
+Expected on hosted: 65 groups, 58 pass, 7 partial, 0 fail; the line `FINGERPRINT BEFORE … AFTER MIGRATION C …` gives the definitive post-migration fingerprint. Afterwards: `docs/careers/migration-c-postcheck.sql` (read-only; run on hosted today as a syntax check: every value as expected for the current state).

@@ -1,0 +1,367 @@
+// Isolated test of the staged application backend. REAL: the database (Migration C applied, real roles, row security,
+// triggers) and the backend logic. MOCK: the file store, the bot check and the inspection service. FICTIONAL data only.
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { handleApply, type Deps } from '../../../supabase/staged-functions/_shared/careers/apply.ts';
+import { defaultLimits, defaults, type Config } from '../../../supabase/staged-functions/_shared/careers/config.ts';
+import { cleanupAbandonedUploads, inspectPendingDocuments } from '../../../supabase/staged-functions/_shared/careers/housekeeping.ts';
+import { restDb, sha256Hex, type BotResult, type Db, type Store } from '../../../supabase/staged-functions/_shared/careers/ports.ts';
+import { processDocument, type InspectionRequest, type Scanner } from '../../../supabase/staged-functions/_shared/careers/scanner.ts';
+import { verifyTurnstile } from '../../../supabase/staged-functions/_shared/careers/turnstile.ts';
+import { sanitizeFilename, validateFields } from '../../../supabase/staged-functions/_shared/careers/validation.ts';
+import { emptyValues, validateApplication, type ApplicationValues } from '../../../src/lib/careers/application';
+
+const REST = 'http://127.0.0.1:3999', ADMIN = '11111111-1111-4111-8111-111111111111', EDITOR = '22222222-2222-4222-8222-222222222222', OUTSIDER = '33333333-3333-4333-8333-333333333333';
+const b64 = (v: string | Buffer) => Buffer.from(v).toString('base64url');
+function jwt(role: string, sub?: string): string {
+  const body = `${b64(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))}.${b64(JSON.stringify({ role, ...(sub ? { sub } : {}), exp: Math.floor(Date.now() / 1000) + 3600 }))}`;
+  return `${body}.${b64(createHmac('sha256', process.env['JWT_SECRET'] ?? '').update(body).digest())}`;
+}
+const db = restDb(REST, jwt('service_role'));
+const as = (sub: string | null) => async (path: string, init: RequestInit = {}) => fetch(`${REST}${path}`, { ...init, headers: { 'Content-Type': 'application/json', Prefer: 'return=representation', ...(sub ? { Authorization: `Bearer ${jwt('authenticated', sub)}` } : {}) } });
+function sql(q: string, role = 'postgres'): string {
+  const r = Bun.spawnSync(['psql', '-h', '/tmp/careers-sql', '-p', '5499', '-U', 'postgres', '-Atq', '-v', 'ON_ERROR_STOP=1', '-c', role === 'postgres' ? q : `set role ${role}; ${q}`]);
+  if (r.exitCode !== 0) throw new Error(`sql failed: ${r.stderr.toString().slice(0, 200)}`);
+  return r.stdout.toString().trim();
+}
+const counts = () => sql(`select concat_ws(',', (select count(*) from public.careers_applications), (select count(*) from public.careers_candidates), (select count(*) from public.careers_application_documents), (select count(*) from public.careers_consents))`);
+
+// MOCK file store with the documented behaviour of a private bucket: only signed locations accept a browser upload, an existing object is never overwritten.
+class MemoryStore implements Store {
+  objects = new Map<string, Uint8Array>(); signed = new Set<string>();
+  async signUpload(bucket: string, path: string) { this.signed.add(`${bucket}/${path}`); return { url: `mem://${bucket}/${path}`, token: 'signed' }; }
+  async download(bucket: string, path: string, maxBytes: number) { const o = this.objects.get(`${bucket}/${path}`); return !o || o.length > maxBytes ? null : o; }
+  async put(bucket: string, path: string, bytes: Uint8Array) { const k = `${bucket}/${path}`; if (this.objects.has(k)) throw new Error('exists'); this.objects.set(k, bytes); }
+  async remove(bucket: string, paths: string[]) { for (const p of paths) this.objects.delete(`${bucket}/${p}`); }
+  browserUpload(url: string, bytes: Uint8Array): number { const k = url.replace('mem://', ''); if (!this.signed.has(k)) return 403; if (this.objects.has(k)) return 409; this.objects.set(k, bytes); return 200; }
+}
+const pdf = (text = 'Fictional CV', pad = 0) => new TextEncoder().encode(`%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n% ${text} ${'x'.repeat(pad)}\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n`);
+const store = new MemoryStore();
+let bot: BotResult = { ok: true };
+const cfg: Config = { ...defaults, allowedOrigins: [], limits: { ...defaultLimits }, limitKey: 'local-limit-key-0123456789abcdef0123456789', maxOpenPerJob: 500, maxOpenTotal: 5000 };
+for (const k of Object.keys(cfg.limits) as Array<keyof typeof cfg.limits>) cfg.limits[k] = { window: cfg.limits[k].window, max: 100000 };   // limits are exercised in their own tests
+const base: Deps = { db, store, cfg, verifyBot: async () => bot, log: () => {}, randomToken: () => randomBytes(32).toString('hex'), today: () => '2026-12-17' };
+let ipSeq = 0;
+const call = async (body: unknown, deps: Deps = base, ip = `198.51.100.${(ipSeq++ % 250) + 1}`) => handleApply({ method: 'POST', contentType: 'application/json', body: typeof body === 'string' ? body : JSON.stringify(body), ip }, deps);
+const fields = (over: Record<string, unknown> = {}) => ({ first_name: 'María José', last_name: "O'Brien-Müller", email: `c${randomUUID().slice(0, 8)}@example.invalid`, phone: '+52 55 0000 0000', location: 'Puebla, México', position: 'Plant Director', linkedin_url: null, comments: null, ...over });
+const NOTICE = () => sql(`select id from public.careers_privacy_notices where language='en' and effective_from<=now() order by effective_from desc, created_at desc limit 1`);
+async function begin(slug = 'fictional-open', deps: Deps = base, bytes: Uint8Array | null = pdf()) {
+  const s = await call({ action: 'start', slug, turnstile_token: 'ok' }, deps);
+  if (!s.body['ok']) throw new Error(`start refused: ${s.body['code']}`);
+  const up = s.body['upload'] as { url: string };
+  if (bytes) store.browserUpload(up.url, bytes);
+  return { attempt_id: s.body['attempt_id'] as string, attempt_token: s.body['attempt_token'] as string, url: up.url };
+}
+const fin = (a: { attempt_id: string; attempt_token: string }, over: Record<string, unknown> = {}, deps: Deps = base) =>
+  call({ action: 'finalize', attempt_id: a.attempt_id, attempt_token: a.attempt_token, language: 'en', notice_id: NOTICE(), recruitment_consent: true, talent_pool_consent: false, cv_filename: 'María CV.pdf', fields: fields(), ...over }, deps);
+
+const results: Array<[string, boolean, string]> = [];
+async function check(name: string, run: () => Promise<unknown>) { try { await run(); results.push([name, true, '']); } catch (e) { results.push([name, false, e instanceof Error ? e.message : String(e)]); } }
+function eq(actual: unknown, expected: unknown, what = '') { const a = JSON.stringify(actual), e = JSON.stringify(expected); if (a !== e) throw new Error(`${what}: expected ${e}, got ${a}`); }
+const code = (r: { status: number; body: Record<string, unknown> }) => (r.body['ok'] ? 'ok' : `${r.status} ${r.body['code']}`);
+
+// ---------- Application processing ----------
+await check('A01 valid fictional application, end to end', async () => {
+  const ctx = await call({ action: 'context', slug: 'fictional-open', language: 'en' });
+  eq([ctx.body['accepting'], (ctx.body['notice'] as { version: string }).version], [true, 'TEST-1'], 'context');
+  const before = counts(); const a = await begin(); const f = fields({ email: 'Valid.One@Example.invalid', comments: '  Available from March.  ' });
+  const r = await fin(a, { fields: f, talent_pool_consent: true });
+  if (!/^APP-\d{4}-[0-9A-F]{10}$/.test(String(r.body['reference']))) throw new Error(`reference ${JSON.stringify(r.body)}`);
+  eq(Object.keys(r.body).sort(), ['ok', 'reference'], 'the confirmation carries nothing but the reference');
+  eq(sql(`select concat_ws('|', a.status, a.match_status, a.language, a.submitted_email_normalized, a.comments, d.bucket, d.inspection_status, d.scan_status, d.original_filename, d.size_bytes, c.talent_pool,
+    (select string_agg(purpose||':'||action, ',' order by purpose) from public.careers_consents o where o.application_id=a.id))
+    from public.careers_applications a join public.careers_application_documents d on d.application_id=a.id join public.careers_candidates c on c.id=a.candidate_id where a.reference='${r.body['reference']}'`),
+    `new|new|en|valid.one@example.invalid|Available from March.|careers-cv-quarantine|pending|pending|María CV.pdf|${pdf().length}|t|recruitment:granted,talent_pool:granted`, 'stored records');
+  eq(sql(`select (d.sha256='${await sha256Hex(pdf())}') from public.careers_application_documents d join public.careers_applications a on a.id=d.application_id where a.reference='${r.body['reference']}'`), 't', 'checksum of the stored bytes');
+  if (counts() === before) throw new Error('nothing written');
+});
+await check('A02 missing fields, invalid lengths and non-text values are refused and write nothing', async () => {
+  const before = counts(); const a = await begin();
+  for (const [over, bad] of [[{ first_name: '' }, 'first_name'], [{ last_name: null }, 'last_name'], [{ email: 'nope' }, 'email'], [{ phone: 'abc' }, 'phone'], [{ location: 'x'.repeat(161) }, 'location'],
+    [{ position: 'x'.repeat(161) }, 'position'], [{ comments: 'x'.repeat(2001) }, 'comments'], [{ first_name: '<script>' }, 'first_name'], [{ linkedin_url: 'https://evil.example/in/x' }, 'linkedin_url'], [{ first_name: { a: 1 } }, 'first_name']] as const) {
+    const r = await fin(a, { fields: fields(over) }); eq([r.status, r.body['code'], r.body['fields']], [422, 'invalid', [bad]], JSON.stringify(over));
+  }
+  eq(code(await fin(a, { language: 'fr' })), '422 invalid', 'language'); eq(code(await fin(a, { talent_pool_consent: 'no' })), '422 invalid', 'optional consent type');
+  eq(code(await call('not json')), '422 invalid', 'body'); eq(code(await call({ action: 'delete-everything' })), '422 invalid', 'action'); eq(code(await call('x'.repeat(40000))), '422 invalid', 'size');
+  eq((await handleApply({ method: 'GET', contentType: null, body: '', ip: null }, base)).status, 405, 'method');
+  eq((await handleApply({ method: 'POST', contentType: 'text/plain', body: '{}', ip: null }, base)).status, 422, 'content type');
+  eq(counts(), before, 'counts');
+});
+await check('A03 privacy notice: unknown, inactive and superseded versions are refused; the new one must be acknowledged', async () => {
+  const before = counts(); const a = await begin(); const old = NOTICE();
+  eq(code(await fin(a, { notice_id: randomUUID() })), '409 notice_changed', 'unknown notice');
+  const future = sql(`insert into public.careers_privacy_notices(version,language,effective_from,content_sha256,public_url) values('TEST-FUTURE','en',now()+interval '30 days',repeat('b',64),'https://example.invalid/privacy') returning id`);
+  eq(code(await fin(a, { notice_id: future })), '409 notice_changed', 'notice not yet in force');
+  eq(code(await fin(a, { language: 'es' })), '409 notice_unavailable', 'no Spanish notice in force');
+  sql(`insert into public.careers_privacy_notices(version,language,effective_from,content_sha256,public_url) values('TEST-2','en',now(),repeat('c',64),'https://example.invalid/privacy')`);   // the notice changes during the session
+  eq(code(await fin(a, { notice_id: old })), '409 notice_changed', 'superseded notice');
+  eq(counts(), before, 'counts');
+  const r = await fin(a); eq(code(r), 'ok', 'renewed acknowledgment');
+  eq(sql(`select n.version from public.careers_consents o join public.careers_privacy_notices n on n.id=o.notice_id join public.careers_applications a on a.id=o.application_id where a.reference='${r.body['reference']}' group by 1`), 'TEST-2', 'consent names the notice in force');
+});
+await check('A04 required consent missing is refused; optional consent declined is recorded as declined', async () => {
+  const before = counts(); const a = await begin();
+  for (const v of [false, undefined, 'true', null]) eq(code(await fin(a, { recruitment_consent: v })), '422 consent_required', String(v));
+  eq(counts(), before, 'counts');
+  const r = await fin(a, { talent_pool_consent: false });
+  eq(sql(`select string_agg(purpose||':'||action, ',' order by purpose)||'|'||bool_or(c.talent_pool) from public.careers_consents o join public.careers_applications a on a.id=o.application_id join public.careers_candidates c on c.id=a.candidate_id where a.reference='${r.body['reference']}'`), 'recruitment:granted,talent_pool:declined|false', 'consents');
+});
+await check('A05 duplicate click, browser retry and lost-response retry return the first result once', async () => {
+  const a = await begin(); const f = fields(); const r1 = await fin(a, { fields: f }); const after = counts();
+  const r2 = await fin(a, { fields: f }); eq(r2.body, r1.body, 'retry');
+  store.objects.delete(a.url.replace('mem://', ''));   // the file has since moved on
+  eq((await fin(a, { fields: f })).body, r1.body, 'retry after the file moved');
+  eq(code(await fin(a, { fields: { ...f, phone: '+1 000 000 0000' } })), '409 conflict', 'same attempt, other details');
+  eq(code(await fin({ attempt_id: a.attempt_id, attempt_token: randomBytes(32).toString('hex') }, { fields: f })), '404 attempt_unknown', 'wrong token learns nothing');
+  eq(counts(), after, 'counts');
+});
+await check('A06 ten simultaneous finalizations of one attempt create one application', async () => {
+  const before = counts().split(',').map(Number); const a = await begin(); const f = fields(); const notice = NOTICE();
+  const rs = await Promise.all(Array.from({ length: 10 }, () => fin(a, { fields: f, notice_id: notice })));
+  eq(new Set(rs.map((r) => String(r.body['reference']))).size, 1, `one reference (${rs.map(code).join(',')})`);
+  eq(counts().split(',').map(Number).map((n, i) => n - before[i]!), [1, 1, 1, 2], 'rows added');
+});
+await check('A07 eight simultaneous separate applications with one email: eight applications, one candidate, no merge', async () => {
+  const email = `same${randomUUID().slice(0, 6)}@example.invalid`; const attempts = await Promise.all(Array.from({ length: 8 }, () => begin('fictional-many')));
+  const rs = await Promise.all(attempts.map((a, i) => fin(a, { fields: fields({ email: i % 2 ? email.toUpperCase() : email, first_name: `Person${i}` }) })));
+  eq(rs.map(code), Array(8).fill('ok'), 'all accepted');
+  eq(sql(`select concat_ws('|', count(*), count(distinct reference), count(*) filter (where match_status='new'), count(*) filter (where match_status='suggested' and candidate_id is null), count(*) filter (where repeat_of is not null)) from public.careers_applications where submitted_email_normalized='${email}'`), '8|8|1|7|7', 'applications');
+  eq(sql(`select count(*) from public.careers_candidates where email_normalized='${email}'`), '1', 'candidates');
+});
+await check('A08 closed, external, draft and unknown vacancies; closure and expiry between start and finalization', async () => {
+  for (const slug of ['fictional-external', 'fictional-draft', 'no-such-vacancy']) {
+    eq([(await call({ action: 'context', slug, language: 'en' })).body['reason'], code(await call({ action: 'start', slug, turnstile_token: 'ok' }))], ['closed', '409 closed'], slug);
+  }
+  const before = counts(); const a = await begin('fictional-closing'), b = await begin('fictional-expiring');
+  sql(`update public.careers_jobs set status='closed' where slug='fictional-closing'`, 'service_role');
+  eq(code(await fin(a)), '409 closed', 'closed during the upload');
+  sql(`update public.careers_jobs set expires_at=now()+interval '1500 milliseconds' where slug='fictional-expiring'`, 'service_role');
+  await new Promise((r) => setTimeout(r, 1800));
+  eq(code(await fin(b)), '409 closed', 'expired during the upload (real time)');
+  eq(code(await call({ action: 'start', slug: 'fictional-expiring', turnstile_token: 'ok' })), '409 closed', 'expired vacancy start');
+  // the database's own rule, without the backend logic: a direct insert for the expired vacancy (closes the local half of tests 06 and B17)
+  let refused = ''; try { sql(`insert into public.careers_applications(job_id, submitted_first_name) select id, 'Ana' from public.careers_jobs where slug='fictional-expiring'`, 'service_role'); } catch (e) { refused = String(e); }
+  if (!refused.includes('not accepting applications')) throw new Error(`direct insert: ${refused}`);
+  eq(counts(), before, 'counts');
+});
+await check('A09 native applications switched off: nothing opens, nothing finalizes', async () => {
+  const before = counts(); const a = await begin();
+  sql(`CREATE OR REPLACE FUNCTION public.careers_native_applications_enabled() RETURNS boolean LANGUAGE sql STABLE SET search_path = pg_catalog AS $$ SELECT false $$`);
+  try {
+    eq((await call({ action: 'context', slug: 'fictional-open', language: 'en' })).body['reason'], 'disabled', 'context');
+    eq(code(await call({ action: 'start', slug: 'fictional-open', turnstile_token: 'ok' })), '409 disabled', 'start');
+    eq(code(await fin(a)), '409 disabled', 'finalize'); eq(counts(), before, 'counts');
+  } finally { sql(`CREATE OR REPLACE FUNCTION public.careers_native_applications_enabled() RETURNS boolean LANGUAGE sql STABLE SET search_path = pg_catalog AS $$ SELECT true $$`); }
+});
+// ---------- Upload security (file store MOCKED) ----------
+await check('U01 [mock store] the location is chosen by the database; other locations and overwrites are useless', async () => {
+  const a = await begin('fictional-open', base, null), b = await begin('fictional-open', base, null);
+  if (!/^mem:\/\/careers-cv-quarantine\/[0-9a-f-]{36}\/[0-9a-f-]{36}$/.test(a.url) || a.url === b.url) throw new Error(`locations ${a.url} ${b.url}`);
+  eq(store.browserUpload(`mem://careers-cv-quarantine/${randomUUID()}/${randomUUID()}`, pdf()), 403, 'a location that was never authorized');
+  eq(store.browserUpload('mem://careers-cv/' + a.url.split('/').slice(3).join('/'), pdf()), 403, 'the staff bucket');
+  eq(code(await fin(a)), '409 cv_missing', 'missing upload');
+  eq(store.browserUpload(b.url, pdf('B')), 200, 'authorized upload'); eq(store.browserUpload(b.url, pdf('overwrite')), 409, 'overwrite');
+  eq(code(await fin(a)), '409 cv_missing', "another attempt's file is not used");
+  eq(code(await fin({ attempt_id: a.attempt_id, attempt_token: b.attempt_token })), '404 attempt_unknown', "another attempt's token");
+  const r = await fin(b);
+  eq(sql(`select d.sha256 from public.careers_application_documents d join public.careers_applications a on a.id=d.application_id where a.reference='${r.body['reference']}'`), await sha256Hex(pdf('B')), 'the first upload is the document');
+});
+await check('U02 [mock store] empty, non-PDF and oversized content is refused, removed and the attempt closed', async () => {
+  const before = counts();
+  for (const [bytes, expected] of [[new Uint8Array(0), '422 cv_invalid'], [new TextEncoder().encode('MZ\u0090 this is not a PDF'), '422 cv_invalid'], [new TextEncoder().encode('%PDF-1.4 truncated'), '422 cv_invalid'], [pdf('big', 10_485_760), '409 cv_missing']] as const) {
+    const a = await begin('fictional-open', base, bytes); eq(code(await fin(a)), expected, `${bytes.length} bytes`);
+    if (expected.includes('cv_invalid')) {
+      eq(store.objects.has(a.url.replace('mem://', '')), false, 'object removed'); eq(code(await fin(a)), '410 attempt_expired', 'attempt closed');
+    }
+  }
+  eq(counts(), before, 'counts');
+});
+await check('U03 expired authorization; a repeated start gives a new, separate attempt', async () => {
+  const before = counts(); const a = await begin();
+  sql(`update public.careers_upload_intents set expires_at=now()-interval '1 second' where id='${a.attempt_id}'`, 'service_role');
+  eq(code(await fin(a)), '410 attempt_expired', 'expired'); eq(counts(), before, 'counts');
+  const b = await begin(); if (b.attempt_id === a.attempt_id || b.attempt_token === a.attempt_token || b.url === a.url) throw new Error('attempt reused');
+  eq(code(await call({ action: 'start', slug: 'fictional-open', turnstile_token: 'ok', attempt_id: a.attempt_id, storage_path: 'x/y' })), 'ok', 'client-supplied attempt or path is ignored');
+});
+await check('U04 [mock store] database failure after the upload leaves nothing half-written; the retry succeeds', async () => {
+  const before = counts(); const a = await begin(); const f = fields();
+  const broken: Db = { ...db, rpc: (fn, args) => (fn === 'careers_submit_application' ? Promise.reject(new Error('down')) : db.rpc(fn, args)) };
+  eq(code(await fin(a, { fields: f }, { ...base, db: broken })), '503 temporary', 'failure'); eq(counts(), before, 'counts');
+  eq(store.objects.has(a.url.replace('mem://', '')), true, 'upload kept for the retry');
+  eq(code(await fin(a, { fields: f })), 'ok', 'retry');
+});
+await check('U05 [mock store] abandoned uploads are found and removed; live and finished attempts are untouched', async () => {
+  const old = await begin(), live = await begin(), done = await begin(); await fin(done);
+  sql(`update public.careers_upload_intents set created_at=now()-interval '3 hours', expires_at=now()-interval '165 minutes' where id='${old.attempt_id}'`);
+  const h = { db, store, quarantineBucket: cfg.quarantineBucket, log: () => {}, nowMs: () => Date.now() };
+  const [r1, r2] = await Promise.all([cleanupAbandonedUploads(h), cleanupAbandonedUploads(h)]);
+  eq([r1.ran, r2.ran].sort(), [false, true], 'only one of two simultaneous runs works'); eq(r1.processed + r2.processed, 1, 'removed');
+  eq([old, live, done].map((x) => store.objects.has(x.url.replace('mem://', ''))), [false, true, true], 'objects');
+  eq(sql(`select string_agg((removed_at is not null)::text, ',' order by created_at) from public.careers_upload_intents where id in ('${old.attempt_id}','${live.attempt_id}','${done.attempt_id}')`), 'true,false,false', 'markers');
+  eq(code(await fin(old)), '410 attempt_expired', 'a removed attempt cannot be finalized');
+  eq(sql(`select status||'|'||processed from public.careers_job_runs where job='upload_cleanup' order by started_at desc limit 1`), 'succeeded|1', 'run register');
+});
+// ---------- Abuse protection ----------
+await check('B01 [mock bot check] invalid, expired or replayed token: refused before any upload authorization', async () => {
+  const n = () => sql(`select count(*) from public.careers_upload_intents`); const before = n(); const signed = store.signed.size;
+  bot = { ok: false, reason: 'invalid' }; eq(code(await call({ action: 'start', slug: 'fictional-open', turnstile_token: 'bad' })), '403 bot_check_failed', 'invalid');
+  bot = { ok: false, reason: 'unavailable' }; eq(code(await call({ action: 'start', slug: 'fictional-open', turnstile_token: 'ok' })), '503 temporary', 'verification unavailable');
+  bot = { ok: true }; eq([n(), store.signed.size], [before, signed], 'no attempt, no signed address');
+});
+await check('B02 Turnstile verifier: fails closed on every unusable answer [mock transport]', async () => {
+  const o = { secret: 'real-looking-secret', hostnames: ['sync-talent.io'], action: 'careers_apply' };
+  const reply = (body: unknown, status = 200) => (async () => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status })) as unknown as typeof fetch;
+  const good = { success: true, hostname: 'sync-talent.io', action: 'careers_apply' };
+  const cases: Array<[string, Parameters<typeof verifyTurnstile>[2], unknown, string]> = [
+    ['valid', { ...o, fetchFn: reply(good) }, 'tok', 'ok'], ['wrong site', { ...o, fetchFn: reply({ ...good, hostname: 'evil.example' }) }, 'tok', 'invalid'],
+    ['wrong action', { ...o, fetchFn: reply({ ...good, action: 'login' }) }, 'tok', 'invalid'], ['expired or replayed', { ...o, fetchFn: reply({ success: false, 'error-codes': ['timeout-or-duplicate'] }) }, 'tok', 'invalid'],
+    ['invalid token', { ...o, fetchFn: reply({ success: false, 'error-codes': ['invalid-input-response'] }) }, 'tok', 'invalid'], ['Cloudflare error', { ...o, fetchFn: reply({ success: false, 'error-codes': ['internal-error'] }) }, 'tok', 'unavailable'],
+    ['wrong secret', { ...o, fetchFn: reply({ success: false, 'error-codes': ['invalid-input-secret'] }) }, 'tok', 'unavailable'], ['HTTP 500', { ...o, fetchFn: reply('oops', 500) }, 'tok', 'unavailable'],
+    ['not JSON', { ...o, fetchFn: reply('<html>') }, 'tok', 'unavailable'], ['no success field', { ...o, fetchFn: reply({ hostname: 'sync-talent.io' }) }, 'tok', 'unavailable'],
+    ['network failure', { ...o, fetchFn: (async () => { throw new Error('down'); }) as unknown as typeof fetch }, 'tok', 'unavailable'],
+    ['timeout', { ...o, timeoutMs: 50, fetchFn: ((_: unknown, init: RequestInit) => new Promise((_, rej) => init.signal?.addEventListener('abort', () => rej(new Error('aborted'))))) as unknown as typeof fetch }, 'tok', 'unavailable'],
+    ['no secret', { ...o, secret: undefined, fetchFn: reply(good) }, 'tok', 'unavailable'], ['empty token', { ...o, fetchFn: reply(good) }, '', 'invalid'], ['token not text', { ...o, fetchFn: reply(good) }, { a: 1 }, 'invalid'],
+    ['oversized token', { ...o, fetchFn: reply(good) }, 'x'.repeat(2049), 'invalid'],
+    ['always-pass test secret in production mode', { ...o, secret: '1x0000000000000000000000000000000AA', fetchFn: reply(good) }, 'tok', 'unavailable'],
+  ];
+  for (const [name, opts, token, want] of cases) { const r = await verifyTurnstile(token, null, opts); eq(r.ok ? 'ok' : r.reason, want, name); }
+});
+if (process.env['TURNSTILE_LIVE'] === '1') await check("B03 Turnstile verifier against Cloudflare's public test keys [live call, dummy keys, no account]", async () => {
+  const o = { hostnames: [], action: 'careers_apply', allowTestKeys: true };
+  const r = async (secret: string) => { const v = await verifyTurnstile('XXXX.DUMMY.TOKEN.XXXX', null, { ...o, secret }); return v.ok ? 'ok' : v.reason; };
+  eq([await r('1x0000000000000000000000000000000AA'), await r('2x0000000000000000000000000000000AA'), await r('3x0000000000000000000000000000000AA')], ['ok', 'invalid', 'invalid'], 'pass / fail / already spent');
+});
+await check('B04 request limits hold under simultaneous requests; a failing limiter refuses everything', async () => {
+  const hits = await Promise.all(Array.from({ length: 40 }, () => db.rpc<boolean>('careers_apply_limit_hit', { p_bucket: `test_parallel:${'a'.repeat(64)}`, p_window: '1 hour', p_max: 25 })));
+  eq(hits.filter(Boolean).length, 25, 'forty simultaneous hits against a limit of 25 (carries test 20, isolated database)');
+  const limited: Deps = { ...base, cfg: { ...cfg, limits: { ...cfg.limits, start_origin: { window: '10 minutes', max: 6 } } } };
+  const before = Number(sql(`select count(*) from public.careers_upload_intents`));
+  const rs = await Promise.all(Array.from({ length: 30 }, () => call({ action: 'start', slug: 'fictional-open', turnstile_token: 'ok' }, limited, '203.0.113.77')));
+  eq([rs.filter((r) => r.body['ok']).length, rs.filter((r) => r.status === 429).length], [6, 24], 'thirty simultaneous starts from one origin, limit 6');
+  eq(Number(sql(`select count(*) from public.careers_upload_intents`)) - before, 6, 'attempts created');
+  eq(code(await call({ action: 'start', slug: 'fictional-open', turnstile_token: 'ok' }, limited, '203.0.113.78')), 'ok', 'another origin is not affected');
+  eq(sql(`select count(*) from public.careers_apply_limits where bucket !~ '^[a-z_]+:[0-9a-f]{64}$' or bucket like '%203.0.113%'`), '0', 'no address is stored');
+  const down: Deps = { ...base, db: { ...db, rpc: (fn, args) => (fn === 'careers_apply_limit_hit' ? Promise.reject(new Error('down')) : db.rpc(fn, args)) } };
+  const n = sql(`select count(*) from public.careers_upload_intents`);
+  eq([code(await call({ action: 'start', slug: 'fictional-open', turnstile_token: 'ok' }, down)), code(await call({ action: 'context', slug: 'fictional-open', language: 'en' }, down)), code(await fin(await begin(), {}, down))], ['503 temporary', '503 temporary', '503 temporary'], 'limiter unavailable');
+  eq(Number(sql(`select count(*) from public.careers_upload_intents`)) - Number(n), 1, 'only the attempt opened by the working path');
+  const strict: Deps = { ...base, cfg: { ...cfg, limits: { ...cfg.limits, invalid_origin: { window: '10 minutes', max: 3 } } } };
+  const bad = []; for (let i = 0; i < 5; i++) bad.push(code(await call('not json', strict, '203.0.113.90')));
+  eq(bad, ['422 invalid', '422 invalid', '422 invalid', '429 rate_limited', '429 rate_limited'], 'repeated invalid requests');
+});
+await check('B05 too many unfinished uploads: further attempts are refused until some finish or lapse', async () => {
+  const tight: Deps = { ...base, cfg: { ...cfg, maxOpenPerJob: 3 } };
+  const rs = await Promise.all(Array.from({ length: 8 }, () => call({ action: 'start', slug: 'fictional-busy', turnstile_token: 'ok' }, tight)));
+  eq([rs.filter((r) => r.body['ok']).length, rs.filter((r) => r.body['code'] === 'busy').length], [3, 5], 'eight simultaneous starts, cap 3');
+  eq(code(await call({ action: 'start', slug: 'fictional-open', turnstile_token: 'ok' }, { ...base, cfg: { ...cfg, maxOpenTotal: 2 } })), '503 busy', 'total cap');
+});
+// ---------- Document release foundation (inspection service MOCKED, file store MOCKED, database real) ----------
+const scanner = (make: (req: InspectionRequest) => unknown): Scanner => ({ inspect: async (req) => make(req) });
+const answer = (req: InspectionRequest, pi = 'passed', ms = 'clean', over: Record<string, unknown> = {}) => ({ request_id: req.request_id, document_id: req.document_id, sha256: req.sha256, size_bytes: req.size_bytes, processed_at: new Date().toISOString(),
+  pdf_inspection: { result: pi, engine: 'pdf-structure/qpdf-test' }, malware_scan: { result: ms, engine: 'clamav-test', signatures: { version: '28214', age_hours: 3 } }, ...over });
+const docDeps = (s: Scanner | null) => ({ db, store, scanner: s, quarantineBucket: cfg.quarantineBucket, releasedBucket: cfg.releasedBucket, maxBytes: cfg.maxBytes, log: () => {}, uuid: () => randomUUID() });
+async function submitted(text: string) {
+  const a = await begin('fictional-open', base, pdf(text)); const r = await fin(a);
+  const row = sql(`select d.id||'|'||d.storage_path||'|'||d.sha256||'|'||d.size_bytes||'|'||d.application_id from public.careers_application_documents d join public.careers_applications a on a.id=d.application_id where a.reference='${r.body['reference']}'`).split('|');
+  return { id: row[0]!, storage_path: row[1]!, sha256: row[2]!, size_bytes: Number(row[3]), application_id: row[4]! };
+}
+const state = (id: string) => sql(`select concat_ws('|', inspection_status, scan_status, bucket, (released_at is not null), coalesce(scan_last_error_code,'-')) from public.careers_application_documents where id='${id}'`);
+const inBuckets = (p: string) => [store.objects.has(`careers-cv-quarantine/${p}`), store.objects.has(`careers-cv/${p}`)];
+await check('D01 [mock scanner] both checks passed for the same document: released, byte for byte', async () => {
+  const d = await submitted('D01'); eq(await processDocument(docDeps(scanner((q) => answer(q))), d), 'released', 'outcome');
+  eq([state(d.id), inBuckets(d.storage_path)], ['passed|clean|careers-cv|t|-', [false, true]], 'state');
+  eq(await sha256Hex(store.objects.get(`careers-cv/${d.storage_path}`)!), d.sha256, 'released bytes');
+  eq(await processDocument(docDeps(scanner((q) => answer(q, 'rejected', 'infected'))), d), 'retry', 'a later contradicting answer cannot change a release');
+  eq(state(d.id), 'passed|clean|careers-cv|t|-', 'state unchanged');
+});
+await check('D02 [mock scanner] one check missing, failed, timed out, unknown or malformed: never released', async () => {
+  const variants: Array<[string, Scanner, string]> = [
+    ['inspection passed, scan error', scanner((q) => answer(q, 'passed', 'error')), 'passed|failed'], ['scan clean, inspection error', scanner((q) => answer(q, 'error', 'clean')), 'pending|clean'],
+    ['scanner unreachable', { inspect: async () => { throw new Error('timeout'); } }, 'pending|failed'], ['unknown values', scanner((q) => answer(q, 'fine', 'probably')), 'pending|failed'],
+    ['not an object', scanner(() => 'OK'), 'pending|failed'], ['parts missing', scanner((q) => ({ request_id: q.request_id, document_id: q.document_id, sha256: q.sha256, size_bytes: q.size_bytes, ok: true })), 'pending|failed'],
+    ['single success flag only', scanner((q) => ({ ...answer(q), pdf_inspection: undefined, malware_scan: undefined, success: true })), 'pending|failed'],
+    ['stale signatures', scanner((q) => answer(q, 'passed', 'clean', { malware_scan: { result: 'clean', engine: 'clamav-test', signatures: { version: '1', age_hours: 400 } } })), 'passed|failed'],
+    ['signature age not stated', scanner((q) => answer(q, 'passed', 'clean', { malware_scan: { result: 'clean', engine: 'clamav-test' } })), 'passed|failed'],
+    ['answer for another document', scanner((q) => answer({ ...q, document_id: randomUUID() })), 'pending|failed'], ['answer for another request', scanner((q) => answer({ ...q, request_id: randomUUID() })), 'pending|failed'],
+    ['answer for other bytes', scanner((q) => answer({ ...q, sha256: 'e'.repeat(64) })), 'pending|failed'], ['engine not named', scanner((q) => answer(q, 'passed', 'clean', { pdf_inspection: { result: 'passed', engine: '' } })), 'pending|clean'],
+  ];
+  for (const [name, s, want] of variants) {
+    const d = await submitted(`D02 ${name}`); const out = await processDocument(docDeps(s), d);
+    eq([out, state(d.id).split('|').slice(0, 4).join('|'), inBuckets(d.storage_path)], ['retry', `${want}|careers-cv-quarantine|f`, [true, false]], name);
+  }
+  const d = await submitted('D02 none'); eq([await processDocument(docDeps(null), d), state(d.id)], ['skipped', 'pending|pending|careers-cv-quarantine|f|-'], 'no scanner configured');
+});
+await check('D03 [mock scanner] rejected or infected: blocked, kept in quarantine, the application is not rejected', async () => {
+  const a = await submitted('D03 a'); eq([await processDocument(docDeps(scanner((q) => answer(q, 'rejected', 'clean'))), a), state(a.id), inBuckets(a.storage_path)], ['blocked', 'rejected|clean|careers-cv-quarantine|f|-', [true, false]], 'rejected');
+  const b = await submitted('D03 b'); eq([await processDocument(docDeps(scanner((q) => answer(q, 'passed', 'infected'))), b), state(b.id), inBuckets(b.storage_path)], ['blocked', 'passed|infected|careers-cv-quarantine|f|-', [true, false]], 'infected');
+  eq(sql(`select string_agg(status, ',') from public.careers_applications where id in ('${a.application_id}','${b.application_id}')`), 'new,new', 'recruitment status untouched');
+  const seen = await (await as(EDITOR)(`/careers_application_documents?select=inspection_status,scan_status,released_at&id=in.(${a.id},${b.id})&order=created_at`)).json();
+  eq(seen, [{ inspection_status: 'rejected', scan_status: 'clean', released_at: null }, { inspection_status: 'passed', scan_status: 'infected', released_at: null }], 'what a recruiter sees (follow-up flag)');
+  eq((await as(EDITOR)(`/careers_application_documents?select=storage_path,sha256&id=eq.${a.id}`)).status >= 400, true, 'location and checksum stay hidden from staff');
+});
+await check('D04 [mock scanner] bytes changed after submission: blocked with a checksum mismatch, whatever the scanner says', async () => {
+  const d = await submitted('D04'); store.objects.set(`careers-cv-quarantine/${d.storage_path}`, pdf('D04 swapped'));
+  eq([await processDocument(docDeps(scanner((q) => answer(q))), d), state(d.id), inBuckets(d.storage_path)], ['blocked', 'pending|failed|careers-cv-quarantine|f|checksum_mismatch', [true, false]], 'tampered');
+  // unauthorized result submission: staff, a signed-in outsider and an anonymous caller cannot record a result or release
+  for (const who of [ADMIN, EDITOR, OUTSIDER, null]) {
+    const r = await as(who)('/rpc/careers_record_document_checks', { method: 'POST', body: JSON.stringify({ p_document: d.id, p_sha256: d.sha256, p_inspection: 'passed', p_inspection_engine: 'x', p_scan: 'clean', p_scan_engine: 'x' }) });
+    if (r.status < 400) throw new Error(`result accepted from ${who}`);
+    const u = await as(who)(`/careers_application_documents?id=eq.${d.id}`, { method: 'PATCH', body: JSON.stringify({ bucket: 'careers-cv', released_at: new Date().toISOString() }) });
+    if (u.status < 400) throw new Error(`direct release accepted from ${who}`);
+  }
+});
+await check('D05 [mock scanner] the inspection queue: bounded, leased, releases only complete results', async () => {
+  sql(`update public.careers_application_documents set scan_next_attempt_at=now()+interval '1 day' where released_at is null`, 'service_role');   // park earlier fixtures
+  const good = await submitted('D05 good'), bad = await submitted('D05 bad');
+  const h = { ...docDeps(scanner((q) => answer(q, 'passed', q.document_id === bad.id ? 'error' : 'clean'))), nowMs: () => Date.now() };
+  const [r1, r2] = await Promise.all([inspectPendingDocuments(h), inspectPendingDocuments(h)]);
+  eq([[r1.ran, r2.ran].sort(), r1.processed + r2.processed, r1.failed + r2.failed], [[false, true], 1, 1], 'one run, one released, one to retry');
+  eq([state(good.id), state(bad.id)], ['passed|clean|careers-cv|t|-', 'passed|failed|careers-cv-quarantine|f|scanner_error'], 'states');
+  eq((await inspectPendingDocuments(h)).processed, 0, 'the failed scan waits for its back-off; nothing is processed twice');
+});
+// ---------- Database rules under real concurrency (separate connections) ----------
+await check('C01 ten simultaneous uses of one download grant: exactly one succeeds; direct writes are refused (carries test 39, isolated database)', async () => {
+  const d = await submitted('C01'); await processDocument(docDeps(scanner((q) => answer(q))), d);
+  const token = randomBytes(32).toString('hex');
+  const grant = sql(`insert into public.careers_download_grants(document_id,application_id,actor_user_id,token_sha256,expires_at) values('${d.id}','${d.application_id}','${EDITOR}','${await sha256Hex(token)}',now()+interval '60 seconds') returning id`, 'service_role');
+  for (const who of [EDITOR, ADMIN, null]) if ((await as(who)(`/careers_download_grants?id=eq.${grant}`, { method: 'PATCH', body: JSON.stringify({ used_at: new Date().toISOString() }) })).status < 400) throw new Error(`direct use accepted from ${who}`);
+  const use = (who: string | null, t = token) => as(who)('/rpc/careers_use_download_grant', { method: 'POST', body: JSON.stringify({ p_token: t }) }).then(async (r) => (r.ok ? (await r.json()).ok : `http ${r.status}`));
+  eq([await use(ADMIN), await use(OUTSIDER), await use(EDITOR, grant), (await use(null)) !== true], [false, false, false, true], 'other staff, outsider, grant id instead of token, anonymous');
+  const rs = await Promise.all(Array.from({ length: 10 }, () => use(EDITOR)));
+  eq(rs.filter((x) => x === true).length, 1, `successes (${rs.join(',')})`);
+  eq(sql(`select count(*) from public.careers_application_events where application_id='${d.application_id}' and event_type='cv_download_started'`), '1', 'one download recorded');
+  const svc = await fetch(`${REST}/rpc/careers_use_download_grant`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${jwt('service_role')}` }, body: JSON.stringify({ p_token: token }) });
+  eq(svc.status >= 400, true, 'the backend key cannot use a grant');
+});
+await check('C02 two opposite candidate merges at the same moment never form a loop', async () => {
+  for (let i = 0; i < 6; i++) {
+    const [a, b] = sql(`insert into public.careers_candidates(first_name,email) values('A','m${i}a@example.invalid'),('B','m${i}b@example.invalid') returning id`, 'service_role').split('\n');
+    await Promise.all([as(ADMIN)(`/careers_candidates?id=eq.${a}`, { method: 'PATCH', body: JSON.stringify({ merged_into: b }) }), as(ADMIN)(`/careers_candidates?id=eq.${b}`, { method: 'PATCH', body: JSON.stringify({ merged_into: a }) })]);
+  }
+  eq(sql(`select count(*) from public.careers_candidates c join public.careers_candidates t on t.id=c.merged_into where t.merged_into is not null`), '0', 'chains or loops');
+});
+await check('C03 backend functions are closed to staff, outsiders and anonymous callers', async () => {
+  for (const who of [ADMIN, EDITOR, OUTSIDER, null]) for (const [fn, args] of [['careers_upload_intent_open', { p_slug: 'fictional-open', p_token_sha256: 'a'.repeat(64), p_ttl: '15 minutes', p_max_open_job: 5, p_max_open_total: 5 }],
+    ['careers_submit_application', { p_attempt: randomUUID(), p_token_sha256: 'a'.repeat(64), p_payload: {}, p_file: {} }]] as const) {
+    if ((await as(who)(`/rpc/${fn}`, { method: 'POST', body: JSON.stringify(args) })).status < 400) throw new Error(`${fn} callable by ${who}`);
+  }
+  for (const t of ['careers_upload_intents', 'careers_apply_limits']) if ((await as(ADMIN)(`/${t}?select=*`)).status < 400) throw new Error(`${t} readable by staff`);
+});
+// ---------- Contract with the existing form ----------
+await check('F01 server field rules agree with the form rules; file names are made safe', async () => {
+  const samples: Array<Partial<ApplicationValues>> = [{}, { firstName: '' }, { firstName: '李 雷' }, { lastName: 'x<y' }, { email: 'a@b' }, { email: 'a@b.co' }, { phone: '12' }, { phone: '+41 (44) 123-45-67 ext. 12' }, { location: 'x'.repeat(160) },
+    { location: 'x'.repeat(161) }, { position: 'x'.repeat(161) }, { linkedin: 'http://linkedin.com/in/x' }, { linkedin: 'https://mx.linkedin.com/in/ana' }, { comments: 'x'.repeat(2000) }, { comments: 'x'.repeat(2001) }, { email: `${'e'.repeat(250)}@x.org` }];
+  const good: ApplicationValues = { ...emptyValues, firstName: 'Ana', lastName: 'Ficticia', email: 'ana@example.org', phone: '+52 55 0000 0000', location: 'Puebla', position: 'Role' };
+  const map: Record<string, string> = { firstName: 'first_name', lastName: 'last_name', email: 'email', phone: 'phone', location: 'location', position: 'position', linkedin: 'linkedin_url', comments: 'comments' };
+  for (const s of samples) {
+    const v = { ...good, ...s }; const client = Object.keys(validateApplication(v, { name: 'cv.pdf', size: 10, type: 'application/pdf' }, true)).map((k) => map[k]).sort();
+    const r = validateFields({ first_name: v.firstName, last_name: v.lastName, email: v.email, phone: v.phone, location: v.location, position: v.position, linkedin_url: v.linkedin, comments: v.comments });
+    eq(r.ok ? [] : [...r.fields].sort(), client, JSON.stringify(s).slice(0, 60));
+  }
+  eq(['../../etc/passwd', 'C:\\Users\\Ana\\CV final.PDF', 'cv\u0000\u202e.pdf', '', '....', 'a'.repeat(400) + '.pdf', 'María José – CV (2026).pdf'].map(sanitizeFilename),
+    ['passwd.pdf', 'CV final.pdf', 'cv.pdf', 'cv.pdf', 'cv.pdf', `${'a'.repeat(200)}.pdf`, 'María José – CV (2026).pdf'], 'file names');
+});
+
+const failed = results.filter((r) => !r[1]);
+for (const [name, ok, detail] of results) console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : `\n      ${detail}`}`);
+console.log(`\n${results.length - failed.length} of ${results.length} passed`);
+process.exit(failed.length ? 1 : 0);
