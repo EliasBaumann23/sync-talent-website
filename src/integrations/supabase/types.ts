@@ -52,6 +52,7 @@ export type Database = {
           id: string
           inspected_at: string | null
           inspection_engine: string | null
+          inspection_sha256: string | null
           inspection_status: string
           kind: string
           original_filename: string
@@ -61,6 +62,7 @@ export type Database = {
           scan_last_error_code: string | null
           scan_locked_until: string | null
           scan_next_attempt_at: string
+          scan_sha256: string | null
           scan_status: string
           scanned_at: string | null
           sha256: string
@@ -80,6 +82,7 @@ export type Database = {
           id?: string
           inspected_at?: string | null
           inspection_engine?: string | null
+          inspection_sha256?: string | null
           inspection_status?: string
           kind?: string
           original_filename: string
@@ -89,6 +92,7 @@ export type Database = {
           scan_last_error_code?: string | null
           scan_locked_until?: string | null
           scan_next_attempt_at?: string
+          scan_sha256?: string | null
           scan_status?: string
           scanned_at?: string | null
           sha256: string
@@ -107,6 +111,7 @@ export type Database = {
           id?: string
           inspected_at?: string | null
           inspection_engine?: string | null
+          inspection_sha256?: string | null
           inspection_status?: string
           kind?: string
           original_filename?: string
@@ -116,6 +121,7 @@ export type Database = {
           scan_last_error_code?: string | null
           scan_locked_until?: string | null
           scan_next_attempt_at?: string
+          scan_sha256?: string | null
           scan_status?: string
           scanned_at?: string | null
           sha256?: string
@@ -1050,8 +1056,10 @@ export type Database = {
           id: string
           idempotency_key: string
           job_id: string
+          payload_sha256: string | null
           removed_at: string | null
           storage_path: string
+          token_sha256: string | null
         }
         ComputedFields: never
         Insert: {
@@ -1061,8 +1069,10 @@ export type Database = {
           id?: string
           idempotency_key: string
           job_id: string
+          payload_sha256?: string | null
           removed_at?: string | null
           storage_path: string
+          token_sha256?: string | null
         }
         Update: {
           consumed_at?: string | null
@@ -1071,8 +1081,10 @@ export type Database = {
           id?: string
           idempotency_key?: string
           job_id?: string
+          payload_sha256?: string | null
           removed_at?: string | null
           storage_path?: string
+          token_sha256?: string | null
         }
         Relationships: [
           {
@@ -1129,7 +1141,38 @@ export type Database = {
         }
         Returns: Json
       }
+      careers_record_document_checks: {
+        Args: {
+          p_document: string
+          p_inspection: string
+          p_inspection_engine: string
+          p_scan: string
+          p_scan_engine: string
+          p_sha256: string
+        }
+        Returns: Json
+      }
       careers_role: { Args: Record<PropertyKey, never>; Returns: string }
+      careers_submit_application: {
+        Args: {
+          p_attempt: string
+          p_file: Json
+          p_payload: Json
+          p_token_sha256: string
+        }
+        Returns: Json
+      }
+      careers_upload_intent_open: {
+        Args: {
+          p_max_open_job: number
+          p_max_open_total: number
+          p_slug: string
+          p_token_sha256: string
+          p_ttl: string
+        }
+        Returns: Json
+      }
+      careers_use_download_grant: { Args: { p_token: string }; Returns: Json }
     }
     Enums: {
       [_ in never]: never
