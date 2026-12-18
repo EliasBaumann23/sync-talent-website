@@ -30,7 +30,9 @@ SELECT
  (SELECT string_agg(proname||'='||md5(replace(prosrc, chr(13), '')), ', ' ORDER BY proname) FROM pg_proc WHERE pronamespace='public'::regnamespace
    AND proname IN ('careers_validate_application','careers_validate_candidate','careers_stamp_staff_row','careers_guard_document','careers_guard_download_grant','careers_block_change')) AS replaced_functions,
    -- expected careers_block_change=24ccfea7f9c6380d2b91b1bcb91fe18d, careers_guard_document=d86bd21664ae257adc10213f77b10be3, careers_guard_download_grant=0db82766d2c28d52207b57a7db69104c, careers_stamp_staff_row=c6b308d4ceb647b74f9dbe0f7b0506f6,
-   --          careers_validate_application=719db4e62bf7922ba2fa128daf6b694e, careers_validate_candidate=9a0f0784793a477b32758e66dd8681ca   [C: the values in migration-c-proposal.md, section 2]
+   --          careers_validate_application=719db4e62bf7922ba2fa128daf6b694e, careers_validate_candidate=9a0f0784793a477b32758e66dd8681ca   [C, revision 3: careers_block_change=9bc03565a13c1c853451ed6416225090,
+   --          careers_guard_document=cf5ba963e8ca3d1d31095f9fa001efab, careers_guard_download_grant=7539ca42421b53821538bbf18e563103, careers_stamp_staff_row=3a776c94f91f53ef61fca86e1e036030,
+   --          careers_validate_application=a3f5858c2dd9b4510968da0393ddfa73, careers_validate_candidate=997bbba26e6c19990eaf0dac6d959d8d]
  (SELECT btrim(prosrc) FROM pg_proc WHERE pronamespace='public'::regnamespace AND proname='careers_native_applications_enabled') AS native_switch,   -- expected SELECT false (before and after)
  (SELECT count(*) FROM public.careers_jobs WHERE slug LIKE 'rehearsal-%') AS rehearsal_vacancies,                      -- expected 0
  (SELECT count(*) FROM public.careers_clients WHERE name = 'Secret Client') AS rehearsal_clients,                      -- expected 0

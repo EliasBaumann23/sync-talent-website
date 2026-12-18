@@ -1,4 +1,4 @@
--- HOSTED ROLLBACK REHEARSAL of Migration C revision 2. PREPARED, NOT AUTHORIZED, NOT EXECUTED ON HOSTED.
+-- HOSTED ROLLBACK REHEARSAL of Migration C revision 3. PREPARED, NOT AUTHORIZED, NOT EXECUTED ON HOSTED.
 -- Never commits: there is no COMMIT in this script, the last statement always raises REHEARSAL_RESULT, and a ROLLBACK
 -- follows it. Fictional data only. Existing triggers and row security are never switched off.
 BEGIN;
@@ -113,14 +113,14 @@ INSERT INTO ids VALUES
  ('vac1', (SELECT md5(coalesce(string_agg(to_jsonb(j)::text, '|' ORDER BY j.id), '')) FROM (SELECT id, reference, slug, title, status, application_url, published_at, expires_at, created_at, updated_at, updated_by FROM public.careers_jobs) j)),
  ('cnt0', (SELECT concat_ws(',', (SELECT count(*) FROM public.careers_applications), (SELECT count(*) FROM public.careers_candidates), (SELECT count(*) FROM public.careers_application_documents),
    (SELECT count(*) FROM public.careers_consents), (SELECT count(*) FROM public.careers_privacy_notices), (SELECT count(*) FROM public.careers_upload_intents), (SELECT count(*) FROM public.careers_download_grants))));
--- ===== MIGRATION C REVISION 2, UNCHANGED EXCEPT THAT ITS OWN "BEGIN;" AND "COMMIT;" LINES ARE REMOVED =====
--- PROPOSAL ONLY: Migration C, revision 2 (application security hardening). NOT EXECUTED ON THE HOSTED DATABASE.
+-- ===== MIGRATION C REVISION 3, UNCHANGED EXCEPT THAT ITS OWN "BEGIN;" AND "COMMIT;" LINES ARE REMOVED =====
+-- PROPOSAL ONLY: Migration C, revision 3 (application security hardening). NOT EXECUTED ON THE HOSTED DATABASE.
 -- Submit through the Supabase migration tool only after explicit approval. One transaction; any failure undoes everything.
 -- Adds: 4 columns, 2 constraints, 1 restricted NOLOGIN role, 5 functions, 1 trigger, 4 policies, 2 backend column permissions.
 -- Replaces the body of 6 existing functions (owners, permissions, signatures and triggers untouched).
 -- Removes: one staff column permission and one staff policy (direct use of a download grant).
 -- No table, index, bucket, schedule or extension is created; no existing row is changed; native applications stay off.
--- Revision 2 (independent review C-R01 to C-R06): passages marked "R2".
+-- Revision 2 (independent review C-R01 to C-R06): passages marked "R2". Revision 3 (C-R07, C-R08): passages marked "R3".
 SET LOCAL lock_timeout = '5s';
 
 -- 0. State before, kept only for the end-state assertions below.
@@ -292,9 +292,15 @@ BEGIN
   NEW.recorded_at = now();
   -- Migration C: an erased person cannot be given a consent again; only a withdrawal may still be recorded.
   -- R2: the rows are locked first, so a consent waits for an erasure in progress and then sees its result.
-  IF NEW.action <> 'withdrawn' THEN
-   PERFORM 1 FROM public.careers_applications AS a WHERE a.id = NEW.application_id FOR SHARE;
-   PERFORM 1 FROM public.careers_candidates AS c WHERE c.id = NEW.candidate_id FOR SHARE;
+  -- R3: every consent row, a withdrawal included, takes these locks (candidate first, the order an erasure uses).
+  PERFORM 1 FROM public.careers_candidates AS c WHERE c.id = NEW.candidate_id FOR SHARE;
+  PERFORM 1 FROM public.careers_applications AS a WHERE a.id = NEW.application_id FOR SHARE;
+  -- R3: a withdrawal can always be recorded, but it names a candidate next to an application only while that candidate
+  -- is the person of that application. After an anonymization (or for any other candidate) the withdrawal is kept for
+  -- the application alone, so it cannot bring back a link the erasure removed.
+  IF NEW.action = 'withdrawn' AND NEW.candidate_id IS NOT NULL AND NEW.application_id IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM public.careers_applications AS a WHERE a.id = NEW.application_id AND a.anonymized_at IS NULL AND a.candidate_id = NEW.candidate_id) THEN
+   NEW.candidate_id = NULL;
   END IF;
   IF NEW.action <> 'withdrawn' AND (EXISTS (SELECT 1 FROM public.careers_applications AS a WHERE a.id = NEW.application_id AND a.anonymized_at IS NOT NULL)
      OR EXISTS (SELECT 1 FROM public.careers_candidates AS c WHERE c.id = NEW.candidate_id AND c.anonymized_at IS NOT NULL)) THEN
@@ -576,6 +582,10 @@ BEGIN
  IF it.expires_at <= clock_timestamp() THEN RETURN jsonb_build_object('ok', false, 'code', 'attempt_expired'); END IF;
  IF NOT EXISTS (SELECT 1 FROM public.careers_jobs AS j WHERE j.id = it.job_id AND (j.expires_at IS NULL OR j.expires_at > clock_timestamp())) THEN
   RETURN jsonb_build_object('ok', false, 'code', 'closed');
+ END IF;
+ -- R3: and the privacy notice in force is chosen again, for the same reason. If it is no longer the one presented, nothing is written.
+ IF (SELECT n.id FROM public.careers_privacy_notices AS n WHERE n.language = lang AND n.effective_from <= clock_timestamp() ORDER BY n.effective_from DESC, n.created_at DESC, n.id LIMIT 1) IS DISTINCT FROM notice THEN
+  RETURN jsonb_build_object('ok', false, 'code', 'notice_changed');
  END IF;
  -- A matching email never merges or overwrites: the existing person becomes a suggestion for an Admin to decide.
  SELECT c.id INTO matched FROM public.careers_candidates AS c WHERE c.email_normalized = em AND c.anonymized_at IS NULL AND c.merged_into IS NULL ORDER BY c.created_at, c.id LIMIT 1;
@@ -1140,6 +1150,37 @@ SELECT pg_temp.test('C19', $t$  -- C-R06: nothing personal, no link and no autho
  PERFORM pg_temp.eq('p', $q$select string_agg(p.proname, ',' order by p.proname) from pg_proc p where p.pronamespace='public'::regnamespace and p.prosrc like '%FOR SHARE%'$q$,
   'careers_guard_document,careers_guard_download_grant,careers_stamp_staff_row,careers_submit_application,careers_validate_application');     -- one strategy: every writer shares the row the erasure takes
  PERFORM pg_temp.ne('writes racing an erasure NOT EXECUTED: single session (isolated database: passed with separate connections)');
+ END;
+$t$);
+-- ===== MIGRATION C REVISION 3: C-R07 AND C-R08 =====
+SELECT pg_temp.test('C20', $t$  -- C-R07: a withdrawal never brings back a candidate link removed by an anonymization; the withdrawal itself is kept
+ DECLARE w text := $q$insert into public.careers_consents(application_id,candidate_id,purpose,action,notice_id,language,provenance) values(%s,%s,'recruitment','withdrawn','{N}','en','staff_recorded') returning coalesce(candidate_id::text,'no candidate')$q$;
+  n text := $q$select concat_ws(',', count(*), count(*) filter (where candidate_id is not null), count(*) filter (where action='withdrawn'), count(*) filter (where action='granted')) from public.careers_consents where application_id='{%s}'$q$; BEGIN
+ PERFORM pg_temp.app('a'); PERFORM pg_temp.app('b'); PERFORM pg_temp.cand('oc', 'other.person@example.invalid');
+ PERFORM pg_temp.x('s', $q$insert into public.careers_consents(application_id,candidate_id,purpose,action,notice_id,language) values('{a}','{a_c}','recruitment','granted','{N}','en'),('{b}','{b_c}','recruitment','granted','{N}','en')$q$);
+ PERFORM pg_temp.er('a'); PERFORM pg_temp.x('s', $q$update public.careers_applications set anonymized_at=now() where id='{a}'$q$);
+ PERFORM pg_temp.eq('aA', format(w, $q$'{a}'$q$, $q$'{a_c}'$q$), 'no candidate');                                    -- recorded, link not recreated
+ PERFORM pg_temp.eq('s', format(w, $q$'{a}'$q$, $q$'{a_c}'$q$), 'no candidate');                                     -- the backend is bound too
+ PERFORM pg_temp.eq('aA', format(w, $q$'{a}'$q$, 'null'), 'no candidate');
+ PERFORM pg_temp.eq('s', format(n, 'a'), '4,0,3,1');                                                                  -- earlier consent kept as evidence; no candidate anywhere
+ PERFORM pg_temp.eq('s', $q$select count(*)||','||count(*) filter (where candidate_id is not null) from public.careers_application_events where application_id='{a}' and event_type='consent_withdrawn'$q$, '3,0');
+ PERFORM pg_temp.f('s', $q$insert into public.careers_consents(application_id,purpose,action,notice_id,language) values('{a}','recruitment','granted','{N}','en')$q$, 'Consent cannot be recorded for an anonymized record');
+ -- legitimate withdrawals are unchanged
+ PERFORM pg_temp.eq('aA', format(w, $q$'{b}'$q$, $q$'{b_c}'$q$), '{b_c}');
+ PERFORM pg_temp.eq('aA', format(w, 'null', $q$'{b_c}'$q$), '{b_c}');
+ PERFORM pg_temp.eq('aA', format(w, $q$'{b}'$q$, 'null'), 'no candidate');
+ PERFORM pg_temp.eq('aA', format(w, $q$'{b}'$q$, $q$'{oc}'$q$), 'no candidate');                                     -- another person is never attached to this application
+ PERFORM pg_temp.eq('s', format(n, 'b'), '4,2,3,1');
+ PERFORM pg_temp.f('aE', format(w, $q$'{b}'$q$, $q$'{b_c}'$q$), '');
+ PERFORM pg_temp.ne('a withdrawal racing an erasure, in both orders NOT EXECUTED: single session (isolated database: passed with separate connections)');
+ END;
+$t$);
+SELECT pg_temp.test('C21', $t$  -- C-R08: the privacy notice is chosen again after the wait for the email lock and before the first write
+ DECLARE tail text := $q$substr(prosrc, strpos(prosrc, 'pg_advisory_xact_lock'))$q$; BEGIN
+ PERFORM pg_temp.eq('p', $q$select ((length(prosrc) - length(replace(prosrc, 'notice_changed', ''))) / length('notice_changed'))::text from pg_proc where pronamespace='public'::regnamespace and proname='careers_submit_application'$q$, '2');
+ PERFORM pg_temp.eq('p', format($q$select (strpos(%1$s, 'notice_changed') between 1 and strpos(%1$s, 'INSERT INTO') - 1)::text from pg_proc where pronamespace='public'::regnamespace and proname='careers_submit_application'$q$, tail), 'true');
+ PERFORM pg_temp.op('k5'); PERFORM pg_temp.rx('s', pg_temp.sq('k5', '{"email":"k5@example.invalid"}'), '^APP-');     -- an unchanged notice is still accepted
+ PERFORM pg_temp.ne('a notice taking effect during the wait for a lock NOT EXECUTED: single session (isolated database: passed with separate connections)');
  END;
 $t$);
 -- ===== ACCEPTANCE TESTS 01-17 =====

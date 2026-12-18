@@ -1,4 +1,4 @@
--- HOSTED ROLLBACK REHEARSAL of Migration C revision 2. PREPARED, NOT AUTHORIZED, NOT EXECUTED ON HOSTED.
+-- HOSTED ROLLBACK REHEARSAL of Migration C revision 3. PREPARED, NOT AUTHORIZED, NOT EXECUTED ON HOSTED.
 -- Never commits: there is no COMMIT in this script, the last statement always raises REHEARSAL_RESULT, and a ROLLBACK
 -- follows it. Fictional data only. Existing triggers and row security are never switched off.
 BEGIN;

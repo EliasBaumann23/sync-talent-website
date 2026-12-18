@@ -1,10 +1,10 @@
--- PROPOSAL ONLY: Migration C, revision 2 (application security hardening). NOT EXECUTED ON THE HOSTED DATABASE.
+-- PROPOSAL ONLY: Migration C, revision 3 (application security hardening). NOT EXECUTED ON THE HOSTED DATABASE.
 -- Submit through the Supabase migration tool only after explicit approval. One transaction; any failure undoes everything.
 -- Adds: 4 columns, 2 constraints, 1 restricted NOLOGIN role, 5 functions, 1 trigger, 4 policies, 2 backend column permissions.
 -- Replaces the body of 6 existing functions (owners, permissions, signatures and triggers untouched).
 -- Removes: one staff column permission and one staff policy (direct use of a download grant).
 -- No table, index, bucket, schedule or extension is created; no existing row is changed; native applications stay off.
--- Revision 2 (independent review C-R01 to C-R06): passages marked "R2".
+-- Revision 2 (independent review C-R01 to C-R06): passages marked "R2". Revision 3 (C-R07, C-R08): passages marked "R3".
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 
@@ -177,9 +177,15 @@ BEGIN
   NEW.recorded_at = now();
   -- Migration C: an erased person cannot be given a consent again; only a withdrawal may still be recorded.
   -- R2: the rows are locked first, so a consent waits for an erasure in progress and then sees its result.
-  IF NEW.action <> 'withdrawn' THEN
-   PERFORM 1 FROM public.careers_applications AS a WHERE a.id = NEW.application_id FOR SHARE;
-   PERFORM 1 FROM public.careers_candidates AS c WHERE c.id = NEW.candidate_id FOR SHARE;
+  -- R3: every consent row, a withdrawal included, takes these locks (candidate first, the order an erasure uses).
+  PERFORM 1 FROM public.careers_candidates AS c WHERE c.id = NEW.candidate_id FOR SHARE;
+  PERFORM 1 FROM public.careers_applications AS a WHERE a.id = NEW.application_id FOR SHARE;
+  -- R3: a withdrawal can always be recorded, but it names a candidate next to an application only while that candidate
+  -- is the person of that application. After an anonymization (or for any other candidate) the withdrawal is kept for
+  -- the application alone, so it cannot bring back a link the erasure removed.
+  IF NEW.action = 'withdrawn' AND NEW.candidate_id IS NOT NULL AND NEW.application_id IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM public.careers_applications AS a WHERE a.id = NEW.application_id AND a.anonymized_at IS NULL AND a.candidate_id = NEW.candidate_id) THEN
+   NEW.candidate_id = NULL;
   END IF;
   IF NEW.action <> 'withdrawn' AND (EXISTS (SELECT 1 FROM public.careers_applications AS a WHERE a.id = NEW.application_id AND a.anonymized_at IS NOT NULL)
      OR EXISTS (SELECT 1 FROM public.careers_candidates AS c WHERE c.id = NEW.candidate_id AND c.anonymized_at IS NOT NULL)) THEN
@@ -461,6 +467,10 @@ BEGIN
  IF it.expires_at <= clock_timestamp() THEN RETURN jsonb_build_object('ok', false, 'code', 'attempt_expired'); END IF;
  IF NOT EXISTS (SELECT 1 FROM public.careers_jobs AS j WHERE j.id = it.job_id AND (j.expires_at IS NULL OR j.expires_at > clock_timestamp())) THEN
   RETURN jsonb_build_object('ok', false, 'code', 'closed');
+ END IF;
+ -- R3: and the privacy notice in force is chosen again, for the same reason. If it is no longer the one presented, nothing is written.
+ IF (SELECT n.id FROM public.careers_privacy_notices AS n WHERE n.language = lang AND n.effective_from <= clock_timestamp() ORDER BY n.effective_from DESC, n.created_at DESC, n.id LIMIT 1) IS DISTINCT FROM notice THEN
+  RETURN jsonb_build_object('ok', false, 'code', 'notice_changed');
  END IF;
  -- A matching email never merges or overwrites: the existing person becomes a suggestion for an Admin to decide.
  SELECT c.id INTO matched FROM public.careers_candidates AS c WHERE c.email_normalized = em AND c.anonymized_at IS NULL AND c.merged_into IS NULL ORDER BY c.created_at, c.id LIMIT 1;

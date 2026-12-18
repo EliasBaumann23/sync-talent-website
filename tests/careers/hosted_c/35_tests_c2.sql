@@ -107,3 +107,34 @@ SELECT pg_temp.test('C19', $t$  -- C-R06: nothing personal, no link and no autho
  PERFORM pg_temp.ne('writes racing an erasure NOT EXECUTED: single session (isolated database: passed with separate connections)');
  END;
 $t$);
+-- ===== MIGRATION C REVISION 3: C-R07 AND C-R08 =====
+SELECT pg_temp.test('C20', $t$  -- C-R07: a withdrawal never brings back a candidate link removed by an anonymization; the withdrawal itself is kept
+ DECLARE w text := $q$insert into public.careers_consents(application_id,candidate_id,purpose,action,notice_id,language,provenance) values(%s,%s,'recruitment','withdrawn','{N}','en','staff_recorded') returning coalesce(candidate_id::text,'no candidate')$q$;
+  n text := $q$select concat_ws(',', count(*), count(*) filter (where candidate_id is not null), count(*) filter (where action='withdrawn'), count(*) filter (where action='granted')) from public.careers_consents where application_id='{%s}'$q$; BEGIN
+ PERFORM pg_temp.app('a'); PERFORM pg_temp.app('b'); PERFORM pg_temp.cand('oc', 'other.person@example.invalid');
+ PERFORM pg_temp.x('s', $q$insert into public.careers_consents(application_id,candidate_id,purpose,action,notice_id,language) values('{a}','{a_c}','recruitment','granted','{N}','en'),('{b}','{b_c}','recruitment','granted','{N}','en')$q$);
+ PERFORM pg_temp.er('a'); PERFORM pg_temp.x('s', $q$update public.careers_applications set anonymized_at=now() where id='{a}'$q$);
+ PERFORM pg_temp.eq('aA', format(w, $q$'{a}'$q$, $q$'{a_c}'$q$), 'no candidate');                                    -- recorded, link not recreated
+ PERFORM pg_temp.eq('s', format(w, $q$'{a}'$q$, $q$'{a_c}'$q$), 'no candidate');                                     -- the backend is bound too
+ PERFORM pg_temp.eq('aA', format(w, $q$'{a}'$q$, 'null'), 'no candidate');
+ PERFORM pg_temp.eq('s', format(n, 'a'), '4,0,3,1');                                                                  -- earlier consent kept as evidence; no candidate anywhere
+ PERFORM pg_temp.eq('s', $q$select count(*)||','||count(*) filter (where candidate_id is not null) from public.careers_application_events where application_id='{a}' and event_type='consent_withdrawn'$q$, '3,0');
+ PERFORM pg_temp.f('s', $q$insert into public.careers_consents(application_id,purpose,action,notice_id,language) values('{a}','recruitment','granted','{N}','en')$q$, 'Consent cannot be recorded for an anonymized record');
+ -- legitimate withdrawals are unchanged
+ PERFORM pg_temp.eq('aA', format(w, $q$'{b}'$q$, $q$'{b_c}'$q$), '{b_c}');
+ PERFORM pg_temp.eq('aA', format(w, 'null', $q$'{b_c}'$q$), '{b_c}');
+ PERFORM pg_temp.eq('aA', format(w, $q$'{b}'$q$, 'null'), 'no candidate');
+ PERFORM pg_temp.eq('aA', format(w, $q$'{b}'$q$, $q$'{oc}'$q$), 'no candidate');                                     -- another person is never attached to this application
+ PERFORM pg_temp.eq('s', format(n, 'b'), '4,2,3,1');
+ PERFORM pg_temp.f('aE', format(w, $q$'{b}'$q$, $q$'{b_c}'$q$), '');
+ PERFORM pg_temp.ne('a withdrawal racing an erasure, in both orders NOT EXECUTED: single session (isolated database: passed with separate connections)');
+ END;
+$t$);
+SELECT pg_temp.test('C21', $t$  -- C-R08: the privacy notice is chosen again after the wait for the email lock and before the first write
+ DECLARE tail text := $q$substr(prosrc, strpos(prosrc, 'pg_advisory_xact_lock'))$q$; BEGIN
+ PERFORM pg_temp.eq('p', $q$select ((length(prosrc) - length(replace(prosrc, 'notice_changed', ''))) / length('notice_changed'))::text from pg_proc where pronamespace='public'::regnamespace and proname='careers_submit_application'$q$, '2');
+ PERFORM pg_temp.eq('p', format($q$select (strpos(%1$s, 'notice_changed') between 1 and strpos(%1$s, 'INSERT INTO') - 1)::text from pg_proc where pronamespace='public'::regnamespace and proname='careers_submit_application'$q$, tail), 'true');
+ PERFORM pg_temp.op('k5'); PERFORM pg_temp.rx('s', pg_temp.sq('k5', '{"email":"k5@example.invalid"}'), '^APP-');     -- an unchanged notice is still accepted
+ PERFORM pg_temp.ne('a notice taking effect during the wait for a lock NOT EXECUTED: single session (isolated database: passed with separate connections)');
+ END;
+$t$);

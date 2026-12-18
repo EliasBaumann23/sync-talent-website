@@ -465,6 +465,37 @@ await check('R06 writes that race an erasure wait for it and are then refused; a
   eq([await eraseC, link.slice(0, 7)], ['', 'refused'], `link during the erasure of a person (${link.slice(0, 160)})`);
 });
 
+await check('R07 a withdrawal recorded after or during an erasure never brings the candidate link back; the withdrawal is kept', async () => {
+  const notice = NOTICE();
+  const prep = async (t: string) => { const d = await submitted(t); const cand = sql(`select candidate_id from public.careers_applications where id='${d.application_id}'`);
+    sql(`insert into public.careers_erasure_log(application_id,scope,reason) values('${d.application_id}','anonymized','data_request'); update public.careers_application_documents set deleted_at=now() where id='${d.id}'`, 'service_role'); return { app: d.application_id, cand }; };
+  const withdraw = (app: string, cand: string | null) => as(ADMIN)('/careers_consents', { method: 'POST', body: JSON.stringify({ application_id: app, candidate_id: cand, purpose: 'recruitment', action: 'withdrawn', notice_id: notice, language: 'en', provenance: 'staff_recorded' }) })
+    .then(async (r) => (r.ok ? ((await r.json())[0].candidate_id ?? 'no candidate') : `refused ${r.status}`));
+  const rows = (app: string) => sql(`select concat_ws('|', count(*) filter (where candidate_id is not null), count(*) filter (where action='withdrawn'), count(*) filter (where action<>'withdrawn')) from public.careers_consents where application_id='${app}'`);
+  // erasure in progress, then the withdrawal
+  const x = await prep('R07a'); eq(await withdraw(x.app, x.cand), x.cand, 'before any erasure the candidate is recorded');
+  const erase = sqlAsync(`begin; update public.careers_applications set anonymized_at=now() where id='${x.app}'; select pg_sleep(1.5); commit;`);
+  await pause(400); const t0 = Date.now(), w = await withdraw(x.app, x.cand);
+  eq([await erase, w, Date.now() - t0 > 700, rows(x.app)], ['', 'no candidate', true, '0|2|2'], 'withdrawal during an erasure');
+  eq([await withdraw(x.app, x.cand), await withdraw(x.app, null), rows(x.app)], ['no candidate', 'no candidate', '0|4|2'], 'withdrawals after the erasure');
+  // withdrawal in progress, then the erasure
+  const y = await prep('R07b');
+  const hold = sqlAsync(`begin; insert into public.careers_consents(application_id,candidate_id,purpose,action,notice_id,language) values('${y.app}','${y.cand}','recruitment','withdrawn','${notice}','en'); select pg_sleep(1.5); commit;`);
+  await pause(400); const t1 = Date.now(), e = await sqlAsync(`update public.careers_applications set anonymized_at=now() where id='${y.app}'`);
+  eq([await hold, e, Date.now() - t1 > 700, rows(y.app)], ['', '', true, '0|1|2'], 'erasure during a withdrawal');
+});
+await check('R08 a privacy notice that takes effect during the wait for the email lock: notice_changed, nothing written; the new notice is then accepted', async () => {
+  const a = await begin(), f = fields(), before = counts(), old = NOTICE();
+  const hold = sqlAsync(`begin; select pg_advisory_xact_lock(hashtextextended('careers_email:' || '${f.email}', 0)); select pg_sleep(3); commit;`);
+  await pause(400); const t0 = Date.now(), pending = fin(a, { fields: f });   // presents the notice in force at this moment
+  await pause(700);
+  sql(`insert into public.careers_privacy_notices(version, language, effective_from, content_sha256, public_url) values('TEST-R08','en',now(),repeat('b',64),'https://example.invalid/privacy')`);
+  const r = await pending; await hold;
+  eq([r.body['code'], Date.now() - t0 > 1500, counts(), NOTICE() !== old], ['notice_changed', true, before, true], 'notice changed while waiting');
+  eq([code(await fin(a, { fields: f, notice_id: old })), counts()], ['409 notice_changed', before], 'the superseded notice stays refused');
+  eq(code(await fin(a, { fields: f })), 'ok', 'the notice now in force is accepted');
+});
+
 const failed = results.filter((r) => !r[1]);
 for (const [name, ok, detail] of results) console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : `\n      ${detail}`}`);
 console.log(`\n${results.length - failed.length} of ${results.length} passed`);

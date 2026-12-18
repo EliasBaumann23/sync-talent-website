@@ -1,7 +1,7 @@
 # Stage 4.1 — Migration C (application security hardening) and staged backend
 
 Prepared 17–18 Dec 2026. **Nothing in this document has been executed, created or deployed on the hosted project.**
-Proposal SQL: `docs/careers/proposed-applications-migration-c.sql` (**revision 2**: 575 lines, 51,303 bytes, LF, SHA-256 `d1dc6fbeeb7c7eb484cb77a68fcb2092a339443da95213a8326e64c927890dcf`; revision 1 was 490 lines, `8c246845…d406e3`. What revision 2 changed: section 8).
+Proposal SQL: `docs/careers/proposed-applications-migration-c.sql` (**revision 3**: 585 lines, 52,477 bytes, LF, SHA-256 `56395f865a39f4c25aa556a3982673ef5a05b6aa7949ba9abb120f2b4e41e3d9`; revision 2 was 575 lines, `d1dc6fbe…890dcf`; revision 1 was 490 lines, `8c246845…d406e3`. What revision 2 changed: section 8).
 
 ## 1. Hosted baseline (read-only, 17 Dec 2026 23:45 UTC and again 18 Dec 00:11 UTC)
 
@@ -40,7 +40,7 @@ One transaction, fails if already applied, ends with assertions that abort every
 
 Preserved (asserted in the migration and re-tested): owners, permissions, settings and triggers of the six replaced functions (revision 2 adds `careers_block_change`); every table's row security; no anonymous permission anywhere; no TRUNCATE for the backend; the native switch stays `false`; no row is changed.
 
-Function text checksums after Migration C revision 2 (LF, isolated database): `careers_block_change=9bc03565a13c1c853451ed6416225090`, `careers_guard_document=cf5ba963e8ca3d1d31095f9fa001efab`, `careers_guard_download_grant=7539ca42421b53821538bbf18e563103`, `careers_stamp_staff_row=130cd7886565d03241975c4a9f2213ce`, `careers_validate_application=a3f5858c2dd9b4510968da0393ddfa73`, `careers_validate_candidate=997bbba26e6c19990eaf0dac6d959d8d`; new: `careers_erase_application_links=1dca3dcefc0af3e3b2cd861592cc9d4e`, `careers_use_download_grant=f4fe58fe34fb22fbe07d9a9b4670c74c`, `careers_upload_intent_open=f8c840461c50f4253208602dd8bf847e`, `careers_submit_application=f5fb36f6932102ecac4f05c3680d3afa`, `careers_record_document_checks=0383e21aaa8b1f8b34129e272d6285e1`.
+Function text checksums after Migration C revision 3 (LF, isolated database): `careers_block_change=9bc03565a13c1c853451ed6416225090`, `careers_guard_document=cf5ba963e8ca3d1d31095f9fa001efab`, `careers_guard_download_grant=7539ca42421b53821538bbf18e563103`, `careers_stamp_staff_row=3a776c94f91f53ef61fca86e1e036030`, `careers_validate_application=a3f5858c2dd9b4510968da0393ddfa73`, `careers_validate_candidate=997bbba26e6c19990eaf0dac6d959d8d`; new: `careers_erase_application_links=1dca3dcefc0af3e3b2cd861592cc9d4e`, `careers_use_download_grant=f4fe58fe34fb22fbe07d9a9b4670c74c`, `careers_upload_intent_open=f8c840461c50f4253208602dd8bf847e`, `careers_submit_application=e700237a3c954f6d18dd5a45d50df32c`, `careers_record_document_checks=0383e21aaa8b1f8b34129e272d6285e1`.
 
 ### Known limitations
 
@@ -118,8 +118,8 @@ Turnstile readiness: secret `CAREERS_TURNSTILE_SECRET`, allowed hostnames `CAREE
 
 | Suite | What is real / mocked | Result |
 | --- | --- | --- |
-| Rollback rehearsal on the hosted-like local database (`tests/careers/hosted_c/run_local.sh`), LF and CR+LF | Real database, real roles and row security; one session | 70 groups: **61 pass, 9 partial, 0 fail** (revision 2). 19 Migration C groups (321 checks) + earlier tests 01–34, 40, 41, E01–E12, X1–X3 |
-| Staged backend (`tests/careers/apply/run.sh`) | Real database through the same API layer as hosted, separate connections, real time. **Mocked: file store, bot check, inspection service** | **32 of 32 pass** (revision 2), incl. three live calls to Cloudflare's public test keys (dummy keys, no account) |
+| Rollback rehearsal on the hosted-like local database (`tests/careers/hosted_c/run_local.sh`), LF and CR+LF | Real database, real roles and row security; one session | 72 groups: **61 pass, 11 partial, 0 fail** (revision 3). 21 Migration C groups (336 checks) + earlier tests 01–34, 40, 41, E01–E12, X1–X3 |
+| Staged backend (`tests/careers/apply/run.sh`) | Real database through the same API layer as hosted, separate connections, real time. **Mocked: file store, bot check, inspection service** | **34 of 34 pass** (revision 3), incl. three live calls to Cloudflare's public test keys (dummy keys, no account) |
 | Recruiter workspace with Migration C applied | Real database | 19 of 19 pass |
 | Site unit tests | — | 47 pass; build OK |
 
@@ -127,15 +127,15 @@ Partial in the single-session rehearsal (each has a part that needs separate ses
 
 Earlier tests adapted for Migration C (`tests/careers/hosted_c/adapt.py` lists every change): fixtures that write a result directly now also write the checksum; tests 10 and 41 record an erasure before anonymizing; lists of privileged functions and column permissions name the new role; dropped because Migration C replaces what they tested: 35–39 → C12, 42 → C10, X4 → C01.
 
-Isolated fingerprint before `079d676c9e3efe971a873f45ce2ef6cb (703 lines)`, after Migration C `c4443fa6080b047f3f066c3216cd6aa1 (722 lines)` (revision 2), identical with LF and CR+LF. These are local values only; the hosted reference will be the hosted rehearsal's own "AFTER MIGRATION C" line.
+Isolated fingerprint before `079d676c9e3efe971a873f45ce2ef6cb (703 lines)`, after Migration C `c967a0868bd7118966480140f06c065f (722 lines)` (revision 3), identical with LF and CR+LF. These are local values only; the hosted reference will be the hosted rehearsal's own "AFTER MIGRATION C" line.
 
 ## 6. Hosted rollback rehearsal (prepared, not run)
 
-File `docs/careers/migration-c-hosted-rehearsal.sql` (revision 2: 1,676 lines, 184,940 bytes, LF, SHA-256 `641b13a05a49788bb837524c50b5afcf31c2afa2126e2cbeb19df6ac04019d08`). It contains **four placeholders** (`REPLACE-WITH-TEMPORARY-…-ID`) and refuses to start with them (`REHEARSAL_NOT_STARTED`). No COMMIT, final statement always raises `REHEARSAL_RESULT`, trailing `ROLLBACK`; no trigger or row security is switched off; it refuses to start unless the fingerprint equals `797c01db… (590 lines)`.
+File `docs/careers/migration-c-hosted-rehearsal.sql` (revision 3: 1,717 lines, 190,051 bytes, LF, SHA-256 `26fb5de3b986b250b714d7ac79f4f8b59a90c65f352a18a98c0f8a78165efa4b`). It contains **four placeholders** (`REPLACE-WITH-TEMPORARY-…-ID`) and refuses to start with them (`REHEARSAL_NOT_STARTED`). No COMMIT, final statement always raises `REHEARSAL_RESULT`, trailing `ROLLBACK`; no trigger or row security is switched off; it refuses to start unless the fingerprint equals `797c01db… (590 lines)`.
 
 Needed for the run, after authorization: four temporary Auth accounts as for Migration B (Admin, Editor, signed-in outsider, Editor who is deactivated during the test), `rehearsal-c-*@example.invalid`, sign-in blocked, no email sent, deleted afterwards whatever the outcome. Then the final file is rebuilt with their ids (`tests/careers/hosted_c/build.sh`) and its checksum reported.
 
-Expected on hosted: 70 groups, 61 pass, 9 partial (06, 20, 30, C06, C08, C11, C12, C17, C19: all need a second session or real elapsed time), 0 fail; the line `FINGERPRINT BEFORE … AFTER MIGRATION C …` gives the definitive post-migration fingerprint. Afterwards: `docs/careers/migration-c-postcheck.sql` (read-only; run on hosted today as a syntax check: every value as expected for the current state).
+Expected on hosted: 72 groups, 61 pass, 11 partial (06, 20, 30, C06, C08, C11, C12, C17, C19, C20, C21: all need a second session or real elapsed time), 0 fail; the line `FINGERPRINT BEFORE … AFTER MIGRATION C …` gives the definitive post-migration fingerprint. Afterwards: `docs/careers/migration-c-postcheck.sql` (read-only; run on hosted today as a syntax check: every value as expected for the current state).
 
 ## 7. Independent code review (18 Dec 2026)
 
@@ -173,3 +173,10 @@ Remaining limitations
 Results: local rehearsal 70 groups, 61 pass, 9 partial, 0 fail, LF and CR+LF identical; isolated fingerprint before `079d676c9e3efe971a873f45ce2ef6cb (703 lines)`, after `c4443fa6080b047f3f066c3216cd6aa1 (722 lines)`; backend 32 of 32 (file store, bot check and scanner are stand-ins); recruiter workspace 19 of 19.
 
 Hosted, read-only post-check 18 Dec 2026 after the work: fingerprint `797c01db22ed77be5be29cf5815090b2 (590 lines)`, vacancy `external:draft` (`d298c7094a4ea8024297754a52a64c36`), staff `admin:true:e.baumann@sync-talent.io`, 1 account, switch `SELECT false`, 0 new columns, functions, roles or triggers, 0 buckets, 0 scheduler extensions, record counts `1,2,0,1,1,0,0,0,0,0,0,0,0,0,0`. Additional expenditure USD 0.
+
+Revision 3 (18 Dec 2026), two further review findings, isolated only, hosted not touched:
+
+- **C-R07** A withdrawal now takes the same locks as every other consent row (candidate, then application) and names a candidate next to an application only while that candidate is the person of that application; otherwise it is recorded for the application alone. Earlier consent rows are untouched. Tests: C20 (12 checks), R07 (withdrawal during an erasure and erasure during a withdrawal, separate connections).
+- **C-R08** `careers_submit_application()` selects the notice in force again after the wait for the email lock and before the first write; a different notice returns `notice_changed` and writes nothing. Tests: C21, R08 (notice takes effect during a real 3-second lock wait).
+- Results: rehearsal 72 groups, 61 pass, 11 partial, 0 fail (LF and CR+LF identical); backend 34 of 34; recruiter 19 of 19. The figures in the revision 2 text above are superseded by the values in sections 1, 2, 5 and 6.
+
