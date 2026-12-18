@@ -4,8 +4,9 @@ import type { Db, Log, Store } from './ports.ts';
 import { processDocument, type DocDeps } from './scanner.ts';
 
 export interface HouseDeps { db: Db; store: Store; quarantineBucket: string; log: Log; nowMs(): number }
-// A signed upload address stays valid for two hours after it is issued, whatever the attempt's own lifetime. An attempt
-// is therefore treated as abandoned only after 135 minutes: by then nothing can arrive at its location any more.
+// A signed upload address stays valid for two hours after it is issued, whatever became of the attempt. Cleanup therefore
+// starts 135 minutes after the attempt was opened (15 minutes of margin): by then nothing can arrive at its location any
+// more. The database counts every attempt against the caps for the same 135 minutes (careers_upload_intent_open).
 export const ABANDONED_AFTER_MINUTES = 135;
 
 async function run(d: HouseDeps, job: string, lockSeconds: number, work: (alive: () => Promise<boolean>) => Promise<{ processed: number; failed: number }>) {
@@ -27,8 +28,11 @@ export function cleanupAbandonedUploads(d: HouseDeps, batch = 50) {
     for (const row of rows) {
       if (!(await alive())) break;
       try {
-        await d.store.remove(d.quarantineBucket, [row.storage_path]);                                             // harmless if nothing was uploaded
-        processed += await d.db.update('careers_upload_intents', `id=eq.${row.id}&consumed_at=is.null&removed_at=is.null`, { removed_at: new Date(d.nowMs()).toISOString() });
+        // Claim first, remove second. The database makes this claim and a finalization of the same attempt wait for each
+        // other: whichever comes second sees the other's result, so the file of an accepted application is never removed.
+        if ((await d.db.update('careers_upload_intents', `id=eq.${row.id}&consumed_at=is.null&removed_at=is.null`, { removed_at: new Date(d.nowMs()).toISOString() })) !== 1) continue;
+        try { await d.store.remove(d.quarantineBucket, [row.storage_path]); processed += 1; }                    // harmless if nothing was uploaded
+        catch { await d.db.update('careers_upload_intents', `id=eq.${row.id}&consumed_at=is.null`, { removed_at: null }); failed += 1; }   // try again next run; the attempt itself stays expired
       } catch { failed += 1; }
     }
     // Finished attempts: once the file has left quarantine (released or deleted), its location could be written again

@@ -32,7 +32,7 @@ SELECT pg_temp.test('C03', $t$  -- opening a submission attempt: eligible vacanc
  PERFORM pg_temp.eq('s', $q$select public.careers_upload_intent_open('rehearsal-open-role','{TH}','15 minutes',2,2000)->>'ok'$q$, 'true');
  PERFORM pg_temp.eq('s', $q$select public.careers_upload_intent_open('rehearsal-open-role','{TH}','15 minutes',2,2000)->>'code'$q$, 'busy');
  PERFORM pg_temp.eq('s', $q$select public.careers_upload_intent_open('rehearsal-open-role','{TH}','15 minutes',500,2)->>'code'$q$, 'busy');
- PERFORM pg_temp.eq('s', $q$select count(*)||' '||count(distinct storage_path)||' '||count(distinct idempotency_key)||' '||bool_and(consumed_at is null and expires_at > now() and expires_at <= now()+interval '15 minutes') from public.careers_upload_intents where job_id='{jo}'$q$, '2 2 2 true');
+ PERFORM pg_temp.eq('s', $q$select count(*)||' '||count(distinct storage_path)||' '||count(distinct idempotency_key)||' '||bool_and(consumed_at is null and expires_at > now() and expires_at <= clock_timestamp()+interval '15 minutes') from public.careers_upload_intents where job_id='{jo}'$q$, '2 2 2 true');
  FOREACH s IN ARRAY ARRAY['aA','aE','aO','n'] LOOP PERFORM pg_temp.f(s, 'select * from public.careers_upload_intents', 'permission denied'); END LOOP;
  END;
 $t$);
@@ -134,7 +134,7 @@ SELECT pg_temp.test('C09', $t$  -- anonymized applications: one-way, complete, a
  PERFORM pg_temp.er('a', 'application_id', 'documents_deleted');
  PERFORM pg_temp.f('s', $q$update public.careers_applications set anonymized_at=now() where id='{a}'$q$, 'Anonymization requires a recorded erasure');
  PERFORM pg_temp.f('aA', $q$update public.careers_applications set anonymized_at=now() where id='{a}'$q$, 'permission denied');
- PERFORM pg_temp.er('a');
+ PERFORM pg_temp.er('a'); PERFORM pg_temp.x('s', $q${U}deleted_at=now() where id='{a_d}'$q$);                            -- revision 2: the file goes first (C16)
  PERFORM pg_temp.x('s', $q$update public.careers_applications set anonymized_at=now()-interval '1 year' where id='{a}'$q$);   -- the caller removes nothing itself
  PERFORM pg_temp.eq('s', $q$select concat_ws('|', (anonymized_at=now()), coalesce(submitted_first_name, submitted_last_name, submitted_email, submitted_email_normalized, submitted_phone, submitted_location, submitted_position, submitted_linkedin_url, comments, '<all empty>')) from public.careers_applications where id='{a}'$q$, 't|<all empty>');
  FOREACH cv SLICE 1 IN ARRAY ARRAY[['submitted_first_name',$q$'Ana'$q$],['submitted_last_name',$q$'F'$q$],['submitted_email',$q$'ana@example.invalid'$q$],['submitted_phone',$q$'1'$q$],['submitted_location',$q$'x'$q$],
@@ -155,8 +155,7 @@ SELECT pg_temp.test('C09', $t$  -- anonymized applications: one-way, complete, a
  PERFORM pg_temp.app('b'); PERFORM pg_temp.doc('b_d', 'b', 61);
  PERFORM pg_temp.f('s', $q${U}original_filename='[redacted]' where id='{b_d}'$q$, 'can only be redacted after anonymization');  -- not anonymized: the name is permanent
  PERFORM pg_temp.x('s', $q${U}inspection_status='passed', inspection_engine='pdf-structure-v1', inspection_sha256=sha256, scan_status='clean', scan_engine='clamav', scan_sha256=sha256 where id='{b_d}'$q$);
- PERFORM pg_temp.er('b'); PERFORM pg_temp.x('s', $q$update public.careers_applications set anonymized_at=now() where id='{b}'$q$);
- PERFORM pg_temp.f('s', $q${U}{REL} where id='{b_d}'$q$, 'anonymized application cannot be released');
+ PERFORM pg_temp.er('b'); PERFORM pg_temp.f('s', $q$update public.careers_applications set anonymized_at=now() where id='{b}'$q$, 'only after its documents are deleted');  -- revision 2: a releasable file cannot outlive its application
  PERFORM pg_temp.eq('s', $q${EV} application_id='{a}' and event_type in ('anonymized','consent_withdrawn','document_deleted')$q$, 'anonymized,consent_withdrawn,document_deleted');
  END;
 $t$);
@@ -185,7 +184,7 @@ SELECT pg_temp.test('C10', $t$  -- anonymized candidates, and the note redaction
  PERFORM pg_temp.f('s', format(red, '[redacted]'), 'append-only');                                                  -- recorded but not yet anonymized
  PERFORM pg_temp.x('s', $q$update public.careers_applications set anonymized_at=now() where id='{a}'$q$);
  PERFORM pg_temp.f('s', format(red, 'rewritten by the backend'), 'append-only'); PERFORM pg_temp.f('aA', format(red, '[redacted]'), 'permission denied'); PERFORM pg_temp.f('p', format(red, 'x'), 'append-only');
- PERFORM pg_temp.x('s', format(red, '[redacted]'));
+ PERFORM pg_temp.f('s', format(red, '[redacted]'), 'append-only');                                                  -- revision 2: already redacted by the anonymization itself
  PERFORM pg_temp.eq('s', $q$select body||'|'||author_user_id from public.careers_application_notes where id='{n}'$q$, '[redacted]|{E}');
  PERFORM pg_temp.eq('s', $q${EV} application_id='{a}' and event_type like 'note_%'$q$, 'note_added,note_redacted');
  PERFORM pg_temp.eq('s', $q$select (lower(string_agg(detail::text, ' ')) like '%remark%')::text from public.careers_application_events where application_id='{a}'$q$, 'false');

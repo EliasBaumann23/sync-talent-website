@@ -386,6 +386,85 @@ await check('F01 server field rules agree with the form rules; file names are ma
     ['passwd.pdf', 'CV final.pdf', 'cv.pdf', 'cv.pdf', 'cv.pdf', `${'a'.repeat(200)}.pdf`, 'María José – CV (2026).pdf'], 'file names');
 });
 
+// ---------- Independent review corrections, Migration C revision 2 (separate connections, real waits) ----------
+const sqlAsync = async (q: string, role = 'service_role') => {
+  const p = Bun.spawn(['psql', '-h', '/tmp/careers-sql', '-p', '5499', '-U', 'postgres', '-Atq', '-v', 'ON_ERROR_STOP=1', '-c', `set role ${role}; ${q}`], { stdout: 'pipe', stderr: 'pipe' });
+  const [out, err, exit] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+  return exit === 0 ? out.trim() : `refused: ${err.trim().slice(0, 140)}`;
+};
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const house = { db, store, quarantineBucket: cfg.quarantineBucket, log: () => {}, nowMs: () => Date.now() };
+const key = (url: string) => url.replace('mem://', '');
+await check('R01a finished, refused, removed and lapsed attempts all count until their upload address can no longer be used [mock store]', async () => {
+  sql(`update public.careers_upload_intents set created_at=now()-interval '3 hours'`);
+  const tight: Deps = { ...base, cfg: { ...cfg, maxOpenPerJob: 4 } }, mine = `job_id=(select id from public.careers_jobs where slug='fictional-busy')`;
+  const done = await begin('fictional-busy', tight); eq(code(await fin(done)), 'ok', 'finished');
+  const bad = await begin('fictional-busy', tight, new TextEncoder().encode('not a pdf')); eq((await fin(bad)).body['code'], 'cv_invalid', 'refused');
+  const gone = await begin('fictional-busy', tight, null); sql(`update public.careers_upload_intents set removed_at=now() where id='${gone.attempt_id}'`);
+  const late = await begin('fictional-busy', tight, null); sql(`update public.careers_upload_intents set expires_at=now()-interval '1 minute' where id='${late.attempt_id}'`);
+  const start = async () => { const r = await call({ action: 'start', slug: 'fictional-busy', turnstile_token: 'ok' }, tight); return r.body['ok'] ? 'opened' : r.body['code']; };
+  eq(await start(), 'busy', 'four addresses outstanding');
+  eq(store.browserUpload(bad.url, pdf('late arrival')), 200, 'the refused attempt\'s address still accepts a file');
+  sql(`update public.careers_upload_intents set created_at=now()-interval '134 minutes' where ${mine} and created_at > now()-interval '2 hours'`);
+  eq(await start(), 'busy', 'still usable after 134 minutes');
+  sql(`update public.careers_upload_intents set created_at=now()-interval '136 minutes' where ${mine} and created_at > now()-interval '170 minutes'`);
+  eq(await start(), 'opened', 'no longer usable after 136 minutes');
+  await cleanupAbandonedUploads(house);
+  eq([store.objects.has(key(bad.url)), store.objects.has(key(done.url))], [false, true], 'late arrival swept, accepted CV untouched');
+});
+await check('R01b cleanup and finalization of one attempt at the same moment: an accepted CV is never removed [mock store]', async () => {
+  const won = { finalization: 0, cleanup: 0 };
+  for (let i = 0; i < 12; i++) {
+    const a = await begin();
+    // Artificial: the database never lets an attempt be both this old and still valid; rewritten here to force the race.
+    sql(`update public.careers_upload_intents set created_at=now()-interval '140 minutes', expires_at=now()+interval '5 minutes' where id='${a.attempt_id}'`);
+    const [r] = i % 2 ? await Promise.all([fin(a), cleanupAbandonedUploads(house)]) : (await Promise.all([cleanupAbandonedUploads(house), fin(a)])).reverse() as [Awaited<ReturnType<typeof fin>>, unknown];   // both started in the same instant, in either order
+    const apps = sql(`select count(*) from public.careers_applications a join public.careers_upload_intents i on i.idempotency_key=a.idempotency_key where i.id='${a.attempt_id}'`);
+    if (r.body['ok']) { won.finalization += 1; eq([store.objects.has(key(a.url)), apps], [true, '1'], `accepted #${i}`); } else { won.cleanup += 1; eq([String(r.body['code']).replace('cv_missing', 'attempt_expired'), apps, store.objects.has(key(a.url))], ['attempt_expired', '0', false], `refused #${i}`); }
+  }
+  console.log(`note  R01b: finalization came first ${won.finalization} times, cleanup ${won.cleanup} times`);
+  eq(won.finalization > 0 && won.cleanup > 0, true, 'both orders occurred');
+});
+await check('R04 a deadline that passes during a wait for a lock is enforced: attempt expiry and vacancy expiry', async () => {
+  const a = await begin(), before = counts();
+  sql(`update public.careers_upload_intents set expires_at=clock_timestamp()+interval '1500 milliseconds' where id='${a.attempt_id}'`);
+  const hold = sqlAsync(`begin; select 1 from public.careers_upload_intents where id='${a.attempt_id}' for update; select pg_sleep(3); commit;`);
+  await pause(400); const t0 = Date.now(), r = await fin(a); await hold;
+  eq([r.body['code'], Date.now() - t0 > 1500, counts()], ['attempt_expired', true, before], 'attempt lapsed while waiting for its row');
+  sql(`update public.careers_jobs set expires_at=null where slug='fictional-expiring'`, 'service_role');
+  const b = await begin('fictional-expiring'), f = fields();
+  sql(`update public.careers_jobs set expires_at=clock_timestamp()+interval '1500 milliseconds' where slug='fictional-expiring'`, 'service_role');
+  const hold2 = sqlAsync(`begin; select pg_advisory_xact_lock(hashtextextended('careers_email:' || '${f.email}', 0)); select pg_sleep(3); commit;`);
+  await pause(400); const t1 = Date.now(), r2 = await fin(b, { fields: f }); await hold2;
+  eq([r2.body['code'], Date.now() - t1 > 1500, counts()], ['closed', true, before], 'vacancy expired while waiting for the email lock');
+});
+await check('R06 writes that race an erasure wait for it and are then refused; an authorization issued before it is dead [mock scanner]', async () => {
+  const d = await submitted('R06'); await processDocument(docDeps(scanner((q) => answer(q))), d);
+  const app = d.application_id, cand = sql(`select candidate_id from public.careers_applications where id='${app}'`), notice = NOTICE(), token = randomBytes(32).toString('hex');
+  sql(`insert into public.careers_download_grants(document_id,application_id,actor_user_id,token_sha256,expires_at) values('${d.id}','${app}','${EDITOR}','${await sha256Hex(token)}',now()+interval '60 seconds')`, 'service_role');
+  sql(`insert into public.careers_erasure_log(application_id,scope,reason) values('${app}','anonymized','data_request'); update public.careers_application_documents set deleted_at=now() where id='${d.id}'`, 'service_role');
+  const erase = sqlAsync(`begin; update public.careers_applications set anonymized_at=now() where id='${app}'; select pg_sleep(1.5); commit;`);
+  await pause(400); const t0 = Date.now();
+  const racing = await Promise.all([
+    as(EDITOR)('/careers_application_notes', { method: 'POST', body: JSON.stringify({ application_id: app, body: 'Fictional remark' }) }).then((r) => (r.ok ? 'written' : 'refused')),
+    sqlAsync(`insert into public.careers_consents(application_id,purpose,action,notice_id,language) values('${app}','talent_pool','granted','${notice}','en')`),
+    sqlAsync(`insert into public.careers_application_documents(application_id,storage_path,original_filename,detected_type,size_bytes,sha256) values('${app}','${randomUUID()}/${randomUUID()}','cv.pdf','pdf',10,repeat('d',64))`),
+    sqlAsync(`insert into public.careers_download_grants(document_id,application_id,actor_user_id,token_sha256,expires_at) values('${d.id}','${app}','${EDITOR}',repeat('e',64),now()+interval '60 seconds')`),
+    sqlAsync(`insert into public.careers_applications(job_id,candidate_id,submitted_first_name,repeat_of,source) select job_id,'${cand}','Ana','${app}','manual' from public.careers_applications where id='${app}'`),
+  ]);
+  eq([await erase, Date.now() - t0 > 700, ...racing.map((x) => x.slice(0, 7))], ['', true, 'refused', 'refused', 'refused', 'refused', 'refused'], `racing writes (${racing.join(' / ').slice(0, 300)})`);
+  const used = await as(EDITOR)('/rpc/careers_use_download_grant', { method: 'POST', body: JSON.stringify({ p_token: token }) }).then((r) => r.json());
+  eq(used.ok, false, 'authorization issued before the erasure');
+  eq(sql(`select concat_ws('|', coalesce(a.candidate_id::text,'no link'), (select count(*) from public.careers_application_events e where e.application_id=a.id and e.candidate_id is not null), (select count(*) from public.careers_consents c where c.application_id=a.id and c.candidate_id is not null),
+    (select count(*) from public.careers_application_notes n where n.application_id=a.id), (select count(*) from public.careers_application_documents x where x.application_id=a.id and x.original_filename<>'[redacted]')) from public.careers_applications a where a.id='${app}'`), 'no link|0|0|0|0', 'after the erasure');
+  // The person: a new link that races the erasure of a candidate waits and is refused.
+  sql(`insert into public.careers_erasure_log(candidate_id,scope,reason) values('${cand}','anonymized','data_request')`, 'service_role');
+  const eraseC = sqlAsync(`begin; update public.careers_candidates set anonymized_at=now() where id='${cand}'; select pg_sleep(1.5); commit;`);
+  await pause(400);
+  const link = await sqlAsync(`insert into public.careers_applications(job_id,candidate_id,submitted_first_name,source) select id,'${cand}','Ana','manual' from public.careers_jobs where slug='fictional-open'`);
+  eq([await eraseC, link.slice(0, 7)], ['', 'refused'], `link during the erasure of a person (${link.slice(0, 160)})`);
+});
+
 const failed = results.filter((r) => !r[1]);
 for (const [name, ok, detail] of results) console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : `\n      ${detail}`}`);
 console.log(`\n${results.length - failed.length} of ${results.length} passed`);

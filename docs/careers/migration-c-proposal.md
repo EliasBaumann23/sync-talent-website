@@ -1,7 +1,7 @@
 # Stage 4.1 — Migration C (application security hardening) and staged backend
 
 Prepared 17–18 Dec 2026. **Nothing in this document has been executed, created or deployed on the hosted project.**
-Proposal SQL: `docs/careers/proposed-applications-migration-c.sql` (490 lines, SHA-256 `8c246845f2ed050d14e9ba7c72eb377bf8ca6103543f30118af2ba0e93d406e3`).
+Proposal SQL: `docs/careers/proposed-applications-migration-c.sql` (**revision 2**: 575 lines, 51,303 bytes, LF, SHA-256 `d1dc6fbeeb7c7eb484cb77a68fcb2092a339443da95213a8326e64c927890dcf`; revision 1 was 490 lines, `8c246845…d406e3`. What revision 2 changed: section 8).
 
 ## 1. Hosted baseline (read-only, 17 Dec 2026 23:45 UTC and again 18 Dec 00:11 UTC)
 
@@ -38,9 +38,9 @@ One transaction, fails if already applied, ends with assertions that abort every
 | New `careers_record_document_checks(...)` (backend only) | Stores the two results independently, bound to the checksum; anything malformed or for other bytes is a failed attempt, never a result (5.7) |
 | `careers_role()` and `careers_actor()`: one extra execute permission each (for the restricted role) | Lets the unchanged trigger verify the staff member inside the new function. Granted as in the approved repair of 7 Dec 2026 (temporary inherit-only membership, removed in the same transaction) |
 
-Preserved (asserted in the migration and re-tested): owners, permissions, settings and triggers of the five replaced functions; every table's row security; no anonymous permission anywhere; no TRUNCATE for the backend; the native switch stays `false`; no row is changed.
+Preserved (asserted in the migration and re-tested): owners, permissions, settings and triggers of the six replaced functions (revision 2 adds `careers_block_change`); every table's row security; no anonymous permission anywhere; no TRUNCATE for the backend; the native switch stays `false`; no row is changed.
 
-Function text checksums after Migration C (LF, isolated database): `careers_guard_document=cf5ba963e8ca3d1d31095f9fa001efab`, `careers_guard_download_grant=32a7f1a650ff17484b813bbda3ac9913`, `careers_stamp_staff_row=631c99856ba3ed7f79401976433b688f`, `careers_validate_application=e6f05007adffea890afc1327c1dfcc94`, `careers_validate_candidate=d6c5d2c191f05ffdb73730eeb312b8f1`, `careers_use_download_grant=f4fe58fe34fb22fbe07d9a9b4670c74c`, `careers_upload_intent_open=60e9a6e9ad30ae8acf27a8c685454e1c`, `careers_submit_application=6cdba6fe7d9a3f573e9e06956392de59`, `careers_record_document_checks=0383e21aaa8b1f8b34129e272d6285e1`.
+Function text checksums after Migration C revision 2 (LF, isolated database): `careers_block_change=9bc03565a13c1c853451ed6416225090`, `careers_guard_document=cf5ba963e8ca3d1d31095f9fa001efab`, `careers_guard_download_grant=7539ca42421b53821538bbf18e563103`, `careers_stamp_staff_row=130cd7886565d03241975c4a9f2213ce`, `careers_validate_application=a3f5858c2dd9b4510968da0393ddfa73`, `careers_validate_candidate=997bbba26e6c19990eaf0dac6d959d8d`; new: `careers_erase_application_links=1dca3dcefc0af3e3b2cd861592cc9d4e`, `careers_use_download_grant=f4fe58fe34fb22fbe07d9a9b4670c74c`, `careers_upload_intent_open=f8c840461c50f4253208602dd8bf847e`, `careers_submit_application=f5fb36f6932102ecac4f05c3680d3afa`, `careers_record_document_checks=0383e21aaa8b1f8b34129e272d6285e1`.
 
 ### Known limitations
 
@@ -118,8 +118,8 @@ Turnstile readiness: secret `CAREERS_TURNSTILE_SECRET`, allowed hostnames `CAREE
 
 | Suite | What is real / mocked | Result |
 | --- | --- | --- |
-| Rollback rehearsal on the hosted-like local database (`tests/careers/hosted_c/run_local.sh`), LF and CR+LF | Real database, real roles and row security; one session | 65 groups: **58 pass, 7 partial, 0 fail**. 14 Migration C groups (269 checks) + earlier tests 01–34, 40, 41, E01–E12, X1–X3 |
-| Staged backend (`tests/careers/apply/run.sh`) | Real database through the same API layer as hosted, separate connections, real time. **Mocked: file store, bot check, inspection service** | **29 of 29 pass**, incl. three live calls to Cloudflare's public test keys (dummy keys, no account) |
+| Rollback rehearsal on the hosted-like local database (`tests/careers/hosted_c/run_local.sh`), LF and CR+LF | Real database, real roles and row security; one session | 70 groups: **61 pass, 9 partial, 0 fail** (revision 2). 19 Migration C groups (321 checks) + earlier tests 01–34, 40, 41, E01–E12, X1–X3 |
+| Staged backend (`tests/careers/apply/run.sh`) | Real database through the same API layer as hosted, separate connections, real time. **Mocked: file store, bot check, inspection service** | **32 of 32 pass** (revision 2), incl. three live calls to Cloudflare's public test keys (dummy keys, no account) |
 | Recruiter workspace with Migration C applied | Real database | 19 of 19 pass |
 | Site unit tests | — | 47 pass; build OK |
 
@@ -127,15 +127,15 @@ Partial in the single-session rehearsal (each has a part that needs separate ses
 
 Earlier tests adapted for Migration C (`tests/careers/hosted_c/adapt.py` lists every change): fixtures that write a result directly now also write the checksum; tests 10 and 41 record an erasure before anonymizing; lists of privileged functions and column permissions name the new role; dropped because Migration C replaces what they tested: 35–39 → C12, 42 → C10, X4 → C01.
 
-Isolated fingerprint before `079d676c9e3efe971a873f45ce2ef6cb (703 lines)`, after Migration C `312860746531ea6df824a79d62fcb949 (720 lines)`, identical with LF and CR+LF. These are local values only; the hosted reference will be the hosted rehearsal's own "AFTER MIGRATION C" line.
+Isolated fingerprint before `079d676c9e3efe971a873f45ce2ef6cb (703 lines)`, after Migration C `c4443fa6080b047f3f066c3216cd6aa1 (722 lines)` (revision 2), identical with LF and CR+LF. These are local values only; the hosted reference will be the hosted rehearsal's own "AFTER MIGRATION C" line.
 
 ## 6. Hosted rollback rehearsal (prepared, not run)
 
-File `docs/careers/migration-c-hosted-rehearsal.sql` (1,483 lines, 163,465 bytes, LF, SHA-256 `f96767574ba94ff2ab81820fea2b993f4574ff355ff0c2c2d0daf80cf6eb6338`). It contains **four placeholders** (`REPLACE-WITH-TEMPORARY-…-ID`) and refuses to start with them (`REHEARSAL_NOT_STARTED`). No COMMIT, final statement always raises `REHEARSAL_RESULT`, trailing `ROLLBACK`; no trigger or row security is switched off; it refuses to start unless the fingerprint equals `797c01db… (590 lines)`.
+File `docs/careers/migration-c-hosted-rehearsal.sql` (revision 2: 1,676 lines, 184,940 bytes, LF, SHA-256 `641b13a05a49788bb837524c50b5afcf31c2afa2126e2cbeb19df6ac04019d08`). It contains **four placeholders** (`REPLACE-WITH-TEMPORARY-…-ID`) and refuses to start with them (`REHEARSAL_NOT_STARTED`). No COMMIT, final statement always raises `REHEARSAL_RESULT`, trailing `ROLLBACK`; no trigger or row security is switched off; it refuses to start unless the fingerprint equals `797c01db… (590 lines)`.
 
 Needed for the run, after authorization: four temporary Auth accounts as for Migration B (Admin, Editor, signed-in outsider, Editor who is deactivated during the test), `rehearsal-c-*@example.invalid`, sign-in blocked, no email sent, deleted afterwards whatever the outcome. Then the final file is rebuilt with their ids (`tests/careers/hosted_c/build.sh`) and its checksum reported.
 
-Expected on hosted: 65 groups, 58 pass, 7 partial, 0 fail; the line `FINGERPRINT BEFORE … AFTER MIGRATION C …` gives the definitive post-migration fingerprint. Afterwards: `docs/careers/migration-c-postcheck.sql` (read-only; run on hosted today as a syntax check: every value as expected for the current state).
+Expected on hosted: 70 groups, 61 pass, 9 partial (06, 20, 30, C06, C08, C11, C12, C17, C19: all need a second session or real elapsed time), 0 fail; the line `FINGERPRINT BEFORE … AFTER MIGRATION C …` gives the definitive post-migration fingerprint. Afterwards: `docs/careers/migration-c-postcheck.sql` (read-only; run on hosted today as a syntax check: every value as expected for the current state).
 
 ## 7. Independent code review (18 Dec 2026)
 
@@ -145,3 +145,31 @@ Two medium findings, both in the staged backend, both corrected and covered by t
 2. A quarantine location freed early (invalid file, or after release) could be written again through the still-valid signed address and would never be cleaned. Such attempts now stay counted as unfinished until the address has expired and are swept then.
 
 Left open by the review and unchanged: which request header carries the caller's address (Stage 4.2); the two new checksum constraints validate existing rows, so the migration aborts as a whole if a document with a stored result already existed (none exists on hosted).
+
+## 8. Revision 2: independent review corrections C-R01 to C-R06 (18 Dec 2026)
+
+Scope: Migration C, three lines of the staged cleanup, and focused tests. Nothing ran on hosted except the read-only post-check (all values as expected, see the end of this section).
+
+| Finding | Before | Revision 2 | Evidence |
+|---|---|---|---|
+| **C-R01** upload capacity | Only unfinished, not-removed attempts counted, so a finished, refused or early-removed attempt freed its slot while its signed upload address (2 hours, not revocable) still worked | Every attempt counts for 135 minutes from the real moment it was opened (2 hours + 15 minutes margin; the address is issued seconds after), whatever became of it. The opening time and expiry are stamped with the real clock. Cleanup now claims an attempt in the database before removing its file; the claim and a finalization of the same attempt wait for each other | C15 (finished, refused, removed, lapsed: all counted; 134 minutes still counted, 136 not); R01a (same through the backend, late arrival swept); R01b (12 forced races: finalization first 5 times, cleanup first 7, an accepted CV never removed) |
+| **C-R02** anonymization | Direct fields were emptied; links to the candidate, the suggested candidate and an earlier application stayed; so did the candidate link on history and consent rows, notes and file names until a separate step, the candidate's origin note, and the fingerprint of the submitted details | An application is anonymized only with an erasure recorded for that application and after its documents are marked deleted. In the same statement: the three links are emptied, later applications stop pointing to it, notes and file names become `[redacted]`, history and consent rows keep the application but lose the candidate, the details fingerprint is removed. A candidate is anonymized only after its applications and merged records; open suggestions pointing to it lapse; origin note and merge link are emptied. The append-only rule gets one exception: the backend may empty the candidate link of a history or consent row of an anonymized application, nothing else | C16 (22 checks), C09, C10; R06 end state |
+| **C-R03** merges | No change needed | Self-merge is refused by the installed constraint `merged_into <> id` (Migration A). Loops, chains, unknown, merged or anonymized targets and anonymized sources are refused by the trigger; the target row is locked | C11 (11 checks, incl. self-merge); C02 (six pairs of simultaneous opposite merges, separate connections) |
+| **C-R04** real time | Deadlines compared with the time the transaction began | Attempt expiry, vacancy expiry and the notice's effective date use the real clock, after the wait for the attempt's row and again immediately before anything is written (after the wait for the email lock). The vacancy is checked after the capacity lock when an attempt is opened | C17 (deadline passes inside one transaction: refused although the transaction's own clock still says valid); R04 (attempt and vacancy expire during a real 3-second lock wait: refused, nothing written) |
+| **C-R05** checksums | No change needed | Installed: `sha256` is `NOT NULL` with a 64-hex-digit check and cannot change. Revision 1's two constraints require a stored result's checksum to equal it, which excludes NULL | C18 (10 checks: missing, malformed, changed, absent or different result checksum all refused) |
+| **C-R06** erasure under concurrency | Notes, document insert and release waited for an erasure; consents, grant issuance and candidate links did not | One rule: every writer that adds personal data, a link or an authorization first takes a shared lock on the application (or candidate) row that the erasure holds exclusively, then re-reads it. Added to consents, grant issuance, candidate links and the link to an earlier application | C19; R06 (five writes started during an erasure in progress: all wait, all refused; a grant issued before the erasure is unusable; a link attempted during the erasure of a person is refused) |
+
+Remaining limitations
+
+- **Download in progress.** A grant used in the instant before an erasure commits has already produced a file link (60 seconds). The database cannot recall it. The erasure service must delete the file from storage first, which makes the link fail; the database enforces the order "marked deleted, then anonymized" but cannot see storage itself (Stage 4.2 and Package 5).
+- **Kept on purpose, Admin-only:** the erasure ledger (identifiers, scope, reason) and the data-request register, including its free-text outcome note. They are the evidence that a request was handled; clearing them automatically would destroy it. Their identifiers point to emptied records. Retention and a wording rule for the outcome note belong to Package 5.
+- **Kept on deleted document rows:** size and SHA-256 of the file. They identify a CV only for someone who already holds the same file, and are needed to remove backup copies.
+- **History rows** keep event type, date and the staff member; only the candidate link goes. A suggestion that lapses through an erasure is recorded as "match rejected" without an actor.
+- **Caps now include successful applications:** with the defaults (25 per vacancy, 100 in total per 135 minutes) a 26th applicant to one vacancy within that window is asked to try again later. Configurable without a code change.
+- **Single session:** C17 and C19 cannot run their concurrent halves inside a rolled-back rehearsal (9 partial groups in total). R01b's race needs an attempt that is both old and still valid, which the database never produces; the test rewrites the row to force it.
+- **C-R05, Stage 4.2 with real Storage:** after the copy to `careers-cv`, read the released object back, recompute its SHA-256 and size, compare with the stored values before marking it released (the staged code does this against the stand-in store); confirm that Storage refuses to overwrite an existing object in both buckets, and that a file changed in quarantine after submission is blocked.
+- Permissions of the hosted project can only be proven by the hosted rehearsal.
+
+Results: local rehearsal 70 groups, 61 pass, 9 partial, 0 fail, LF and CR+LF identical; isolated fingerprint before `079d676c9e3efe971a873f45ce2ef6cb (703 lines)`, after `c4443fa6080b047f3f066c3216cd6aa1 (722 lines)`; backend 32 of 32 (file store, bot check and scanner are stand-ins); recruiter workspace 19 of 19.
+
+Hosted, read-only post-check 18 Dec 2026 after the work: fingerprint `797c01db22ed77be5be29cf5815090b2 (590 lines)`, vacancy `external:draft` (`d298c7094a4ea8024297754a52a64c36`), staff `admin:true:e.baumann@sync-talent.io`, 1 account, switch `SELECT false`, 0 new columns, functions, roles or triggers, 0 buckets, 0 scheduler extensions, record counts `1,2,0,1,1,0,0,0,0,0,0,0,0,0,0`. Additional expenditure USD 0.

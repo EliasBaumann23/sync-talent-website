@@ -21,13 +21,15 @@ SELECT
  current_setting('search_path') AS search_path,          -- expected "$user", public
  (SELECT count(*) FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid WHERE c.relnamespace='public'::regnamespace AND NOT a.attisdropped
    AND (c.relname, a.attname) IN (('careers_upload_intents','token_sha256'),('careers_upload_intents','payload_sha256'),('careers_application_documents','inspection_sha256'),('careers_application_documents','scan_sha256'))) AS new_columns,   -- expected 0  [C: 4]
- (SELECT count(*) FROM pg_proc WHERE pronamespace='public'::regnamespace AND proname IN ('careers_use_download_grant','careers_upload_intent_open','careers_submit_application','careers_record_document_checks')) AS new_functions,   -- expected 0  [C: 4]
+ (SELECT count(*) FROM pg_proc WHERE pronamespace='public'::regnamespace AND proname IN ('careers_use_download_grant','careers_upload_intent_open','careers_submit_application','careers_record_document_checks','careers_erase_application_links')) AS new_functions,   -- expected 0  [C: 5]
+ (SELECT count(*) FROM pg_trigger WHERE tgname='careers_erase_application_links' AND NOT tgisinternal) AS erasure_trigger,                                  -- expected 0  [C: 1]
+ has_column_privilege('service_role','public.careers_application_events','candidate_id','UPDATE') AS backend_link_erasure_permission,                 -- expected false  [C: true]
  (SELECT count(*) FROM pg_roles WHERE rolname='sync_careers_grant_consumer') AS new_role,                              -- expected 0  [C: 1]
  (SELECT count(*) FROM pg_policy WHERE polname='careers_grants_use_own') AS staff_direct_use_policy,                   -- expected 1  [C: 0]
  has_column_privilege('authenticated','public.careers_download_grants','used_at','UPDATE') AS staff_direct_use_permission,   -- expected true  [C: false]
  (SELECT string_agg(proname||'='||md5(replace(prosrc, chr(13), '')), ', ' ORDER BY proname) FROM pg_proc WHERE pronamespace='public'::regnamespace
-   AND proname IN ('careers_validate_application','careers_validate_candidate','careers_stamp_staff_row','careers_guard_document','careers_guard_download_grant')) AS replaced_functions,
-   -- expected careers_guard_document=d86bd21664ae257adc10213f77b10be3, careers_guard_download_grant=0db82766d2c28d52207b57a7db69104c, careers_stamp_staff_row=c6b308d4ceb647b74f9dbe0f7b0506f6,
+   AND proname IN ('careers_validate_application','careers_validate_candidate','careers_stamp_staff_row','careers_guard_document','careers_guard_download_grant','careers_block_change')) AS replaced_functions,
+   -- expected careers_block_change=24ccfea7f9c6380d2b91b1bcb91fe18d, careers_guard_document=d86bd21664ae257adc10213f77b10be3, careers_guard_download_grant=0db82766d2c28d52207b57a7db69104c, careers_stamp_staff_row=c6b308d4ceb647b74f9dbe0f7b0506f6,
    --          careers_validate_application=719db4e62bf7922ba2fa128daf6b694e, careers_validate_candidate=9a0f0784793a477b32758e66dd8681ca   [C: the values in migration-c-proposal.md, section 2]
  (SELECT btrim(prosrc) FROM pg_proc WHERE pronamespace='public'::regnamespace AND proname='careers_native_applications_enabled') AS native_switch,   -- expected SELECT false (before and after)
  (SELECT count(*) FROM public.careers_jobs WHERE slug LIKE 'rehearsal-%') AS rehearsal_vacancies,                      -- expected 0

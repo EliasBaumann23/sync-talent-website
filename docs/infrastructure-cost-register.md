@@ -63,6 +63,6 @@ Proposed future expenditure, each needing Elias's explicit approval (details and
 
 | Item | Expected | Ceiling | Status |
 | --- | --- | --- | --- |
-| Google Cloud Run inspection service, on demand, `us-east4` | USD 0 per month within the free allowance at 100, 500 and 1,000 CVs per month | About USD 2 per month without the allowance at 1,000 CVs; hard bound about USD 76 per month with maximum instances 1 | Not approved; needs a billing account |
+| Google Cloud Run inspection service, on demand, `us-east4` | USD 0 per month within the free allowance at 100, 500 and 1,000 CVs per month | About USD 2 per month without the allowance at 1,000 CVs; approximate compute-only exposure of about USD 76 per month with maximum instances 1 (a scenario, not an account-wide ceiling) | Not approved; needs a billing account |
 | Cloudflare Turnstile | USD 0 (free plan) | — | Not created |
 | Supabase Pro before launch (already recorded) | From USD 25 per month | — | Not approved |

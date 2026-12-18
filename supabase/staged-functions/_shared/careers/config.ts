@@ -22,8 +22,8 @@ export interface Config {
   limits: Record<LimitName, Limit>;
   limitKey: string;
   attemptMinutes: number;      // lifetime of a submission attempt (1-60)
-  maxOpenPerJob: number;       // unfinished uploads per vacancy
-  maxOpenTotal: number;        // unfinished uploads in total: at 10 MB each, 100 bound quarantine growth to 1 GB
+  maxOpenPerJob: number;       // upload addresses still usable per vacancy: every attempt of the last 135 minutes, finished or not
+  maxOpenTotal: number;        // the same in total: at 10 MB each, 100 bound what can arrive in quarantine to 1 GB per 135 minutes
   quarantineBucket: string;
   releasedBucket: string;
   maxBytes: number;

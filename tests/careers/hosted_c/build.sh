@@ -14,7 +14,7 @@ h=open('00_head.sql').read().replace('@@FINGERPRINT_LINES@@', open('fingerprint_
 for k,v in zip(['ADMIN','EDITOR','OUTSIDER','LEAVER','FPRE','VACANCY'], sys.argv[1:]): h=h.replace('@@'+k+'@@', v)
 assert '@@' not in h; sys.stdout.write(h)
 PY
-  python3 adapt.py $B/10_harness.sql; cat 11_setup.sql; grep -vxE '(BEGIN|COMMIT);' "$M"; cat 20_tests_c0.sql $B/40_enable.sql 30_tests_c1.sql
+  python3 adapt.py $B/10_harness.sql; cat 11_setup.sql; grep -vxE '(BEGIN|COMMIT);' "$M"; cat 20_tests_c0.sql $B/40_enable.sql 30_tests_c1.sql 35_tests_c2.sql
   python3 adapt.py $H/20_tests_a.sql $H/20_tests_b.sql $H/20_tests_c.sql $H/20_tests_d.sql
   cat 40_tail_checks.sql $B/99_tail.sql; } > "$OUT"
 [ "$(grep -cxE '\s*COMMIT;?\s*' "$OUT" || true)" = 0 ] || { echo "COMMIT found" >&2; exit 1; }

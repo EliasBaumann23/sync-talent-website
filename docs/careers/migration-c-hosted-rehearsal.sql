@@ -1,4 +1,4 @@
--- HOSTED ROLLBACK REHEARSAL of Migration C revision 1. PREPARED, NOT AUTHORIZED, NOT EXECUTED ON HOSTED.
+-- HOSTED ROLLBACK REHEARSAL of Migration C revision 2. PREPARED, NOT AUTHORIZED, NOT EXECUTED ON HOSTED.
 -- Never commits: there is no COMMIT in this script, the last statement always raises REHEARSAL_RESULT, and a ROLLBACK
 -- follows it. Fictional data only. Existing triggers and row security are never switched off.
 BEGIN;
@@ -113,20 +113,21 @@ INSERT INTO ids VALUES
  ('vac1', (SELECT md5(coalesce(string_agg(to_jsonb(j)::text, '|' ORDER BY j.id), '')) FROM (SELECT id, reference, slug, title, status, application_url, published_at, expires_at, created_at, updated_at, updated_by FROM public.careers_jobs) j)),
  ('cnt0', (SELECT concat_ws(',', (SELECT count(*) FROM public.careers_applications), (SELECT count(*) FROM public.careers_candidates), (SELECT count(*) FROM public.careers_application_documents),
    (SELECT count(*) FROM public.careers_consents), (SELECT count(*) FROM public.careers_privacy_notices), (SELECT count(*) FROM public.careers_upload_intents), (SELECT count(*) FROM public.careers_download_grants))));
--- ===== MIGRATION C REVISION 1, UNCHANGED EXCEPT THAT ITS OWN "BEGIN;" AND "COMMIT;" LINES ARE REMOVED =====
--- PROPOSAL ONLY: Migration C, revision 1 (application security hardening). NOT EXECUTED ON THE HOSTED DATABASE.
+-- ===== MIGRATION C REVISION 2, UNCHANGED EXCEPT THAT ITS OWN "BEGIN;" AND "COMMIT;" LINES ARE REMOVED =====
+-- PROPOSAL ONLY: Migration C, revision 2 (application security hardening). NOT EXECUTED ON THE HOSTED DATABASE.
 -- Submit through the Supabase migration tool only after explicit approval. One transaction; any failure undoes everything.
--- Adds: 4 columns, 2 constraints, 1 restricted NOLOGIN role, 4 functions, 4 policies.
--- Replaces the body of 5 existing functions (owners, permissions, signatures and triggers untouched).
+-- Adds: 4 columns, 2 constraints, 1 restricted NOLOGIN role, 5 functions, 1 trigger, 4 policies, 2 backend column permissions.
+-- Replaces the body of 6 existing functions (owners, permissions, signatures and triggers untouched).
 -- Removes: one staff column permission and one staff policy (direct use of a download grant).
--- No table, trigger, index, bucket, schedule or extension is created; no existing row is changed; native applications stay off.
+-- No table, index, bucket, schedule or extension is created; no existing row is changed; native applications stay off.
+-- Revision 2 (independent review C-R01 to C-R06): passages marked "R2".
 SET LOCAL lock_timeout = '5s';
 
 -- 0. State before, kept only for the end-state assertions below.
 CREATE TEMP TABLE careers_c_before ON COMMIT DROP AS
  SELECT p.proname AS name, p.proowner AS owner, coalesce(p.proacl::text,'') AS acl, p.prosecdef AS secdef, coalesce(p.proconfig::text,'') AS config
  FROM pg_catalog.pg_proc AS p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN
-  ('careers_validate_application','careers_validate_candidate','careers_stamp_staff_row','careers_guard_document','careers_guard_download_grant')
+  ('careers_validate_application','careers_validate_candidate','careers_stamp_staff_row','careers_guard_document','careers_guard_download_grant','careers_block_change')
  UNION ALL SELECT 'rows', 0, concat_ws(',', (SELECT count(*) FROM public.careers_jobs), (SELECT count(*) FROM public.careers_applications),
   (SELECT count(*) FROM public.careers_candidates), (SELECT count(*) FROM public.careers_application_documents), (SELECT count(*) FROM public.careers_download_grants)), false, '';
 
@@ -157,7 +158,8 @@ BEGIN
   NEW.status = 'new'; NEW.submitted_at = now(); NEW.status_changed_at = now(); NEW.anonymized_at = NULL;
   -- Only active, non-expired vacancies accept web applications, whatever the calling code believes.
   -- Migration B: and only vacancies set to the native method, and only while native applications are switched on.
-  IF NEW.source = 'web_form' AND NOT EXISTS (SELECT 1 FROM public.careers_jobs AS j WHERE j.id = NEW.job_id AND j.status = 'active' AND (j.expires_at IS NULL OR j.expires_at > now())
+  -- Migration C (R2): expiry is judged at the real current time, not at the time the transaction began.
+  IF NEW.source = 'web_form' AND NOT EXISTS (SELECT 1 FROM public.careers_jobs AS j WHERE j.id = NEW.job_id AND j.status = 'active' AND (j.expires_at IS NULL OR j.expires_at > clock_timestamp())
      AND j.application_method = 'native' AND public.careers_native_applications_enabled()) THEN
    RAISE EXCEPTION 'This vacancy is not accepting applications';
   END IF;
@@ -192,20 +194,36 @@ BEGIN
    END IF;
   ELSIF NEW.anonymized_at IS NOT NULL THEN
    IF current_user <> 'service_role' THEN RAISE EXCEPTION 'Applications are anonymized by the erasure service only'; END IF;
-   IF NOT EXISTS (SELECT 1 FROM public.careers_erasure_log AS e WHERE e.scope IN ('anonymized','full')
-                  AND (e.application_id = OLD.id OR (OLD.candidate_id IS NOT NULL AND e.candidate_id = OLD.candidate_id))) THEN
+   -- R2: the erasure is recorded for this application itself, its files are deleted first, and no link to a person,
+   -- a suggested person or an earlier application survives. An undecided suggestion lapses.
+   IF NOT EXISTS (SELECT 1 FROM public.careers_erasure_log AS e WHERE e.scope IN ('anonymized','full') AND e.application_id = OLD.id) THEN
     RAISE EXCEPTION 'Anonymization requires a recorded erasure';
    END IF;
+   IF EXISTS (SELECT 1 FROM public.careers_application_documents AS d WHERE d.application_id = OLD.id AND d.deleted_at IS NULL) THEN
+    RAISE EXCEPTION 'An application is anonymized only after its documents are deleted';
+   END IF;
+   NEW.candidate_id = NULL; NEW.matched_candidate_id = NULL; NEW.repeat_of = NULL;
+   IF NEW.match_status = 'suggested' THEN NEW.match_status = 'rejected'; END IF;
    NEW.anonymized_at = now(); NEW.submitted_first_name = NULL; NEW.submitted_last_name = NULL; NEW.submitted_email = NULL; NEW.submitted_email_normalized = NULL;
    NEW.submitted_phone = NULL; NEW.submitted_location = NULL; NEW.submitted_position = NULL; NEW.submitted_linkedin_url = NULL; NEW.comments = NULL;
   END IF;
   IF NEW.status IS DISTINCT FROM OLD.status THEN NEW.status_changed_at = now(); END IF;
  END IF;
  -- Migration C: an application is never linked to an anonymized or merged candidate.
+ -- R2: the candidate rows are locked first, so a link waits for an erasure or merge in progress and then sees its result.
+ IF (TG_OP = 'INSERT' OR NEW.candidate_id IS DISTINCT FROM OLD.candidate_id OR NEW.matched_candidate_id IS DISTINCT FROM OLD.matched_candidate_id)
+    AND (NEW.candidate_id IS NOT NULL OR NEW.matched_candidate_id IS NOT NULL) THEN
+  PERFORM 1 FROM public.careers_candidates AS c WHERE c.id IN (NEW.candidate_id, NEW.matched_candidate_id) ORDER BY c.id FOR SHARE;
+ END IF;
  IF EXISTS (SELECT 1 FROM public.careers_candidates AS c WHERE (c.anonymized_at IS NOT NULL OR c.merged_into IS NOT NULL)
             AND ((c.id = NEW.candidate_id AND (TG_OP = 'INSERT' OR NEW.candidate_id IS DISTINCT FROM OLD.candidate_id))
               OR (c.id = NEW.matched_candidate_id AND (TG_OP = 'INSERT' OR NEW.matched_candidate_id IS DISTINCT FROM OLD.matched_candidate_id)))) THEN
   RAISE EXCEPTION 'An application cannot be linked to an anonymized or merged candidate';
+ END IF;
+ -- R2: nor does it point to an earlier application that has been anonymized (waits for an erasure in progress).
+ IF NEW.repeat_of IS NOT NULL AND (TG_OP = 'INSERT' OR NEW.repeat_of IS DISTINCT FROM OLD.repeat_of) THEN
+  PERFORM 1 FROM public.careers_applications AS a WHERE a.id = NEW.repeat_of AND a.anonymized_at IS NULL FOR SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'An application cannot refer to an anonymized application'; END IF;
  END IF;
  NEW.updated_at = now(); NEW.updated_by = public.careers_actor(); RETURN NEW;
 END $$;
@@ -234,6 +252,15 @@ BEGIN
    IF NOT EXISTS (SELECT 1 FROM public.careers_erasure_log AS e WHERE e.scope IN ('anonymized','full') AND e.candidate_id = OLD.id) THEN
     RAISE EXCEPTION 'Anonymization requires a recorded erasure';
    END IF;
+   -- R2: a person is erased only after the applications and merged records that still describe them; suggestions that
+   -- point here lapse; the free-text origin note and the merge link are emptied with the rest.
+   IF EXISTS (SELECT 1 FROM public.careers_applications AS a WHERE a.candidate_id = OLD.id AND a.anonymized_at IS NULL)
+      OR EXISTS (SELECT 1 FROM public.careers_candidates AS c WHERE c.merged_into = OLD.id AND c.anonymized_at IS NULL) THEN
+    RAISE EXCEPTION 'A candidate is anonymized only after its applications and merged records';
+   END IF;
+   UPDATE public.careers_applications SET matched_candidate_id = NULL, match_status = CASE WHEN match_status = 'suggested' THEN 'rejected' ELSE match_status END
+    WHERE matched_candidate_id = OLD.id;
+   NEW.source_reference = NULL; NEW.merged_into = NULL;
    NEW.anonymized_at = now(); NEW.first_name = NULL; NEW.last_name = NULL; NEW.email = NULL; NEW.phone = NULL; NEW.current_location = NULL;
    NEW.current_position = NULL; NEW.linkedin_url = NULL; NEW.retention_exception_note = NULL; NEW.talent_pool = false;
   END IF;
@@ -264,6 +291,11 @@ BEGIN
   IF current_user <> 'service_role' THEN NEW.id = gen_random_uuid(); NEW.recorded_by = public.careers_actor(); END IF;
   NEW.recorded_at = now();
   -- Migration C: an erased person cannot be given a consent again; only a withdrawal may still be recorded.
+  -- R2: the rows are locked first, so a consent waits for an erasure in progress and then sees its result.
+  IF NEW.action <> 'withdrawn' THEN
+   PERFORM 1 FROM public.careers_applications AS a WHERE a.id = NEW.application_id FOR SHARE;
+   PERFORM 1 FROM public.careers_candidates AS c WHERE c.id = NEW.candidate_id FOR SHARE;
+  END IF;
   IF NEW.action <> 'withdrawn' AND (EXISTS (SELECT 1 FROM public.careers_applications AS a WHERE a.id = NEW.application_id AND a.anonymized_at IS NOT NULL)
      OR EXISTS (SELECT 1 FROM public.careers_candidates AS c WHERE c.id = NEW.candidate_id AND c.anonymized_at IS NOT NULL)) THEN
    RAISE EXCEPTION 'Consent cannot be recorded for an anonymized record';
@@ -351,6 +383,9 @@ BEGIN
  IF TG_OP = 'INSERT' THEN
   NEW.id = gen_random_uuid(); NEW.authorized_at = now(); NEW.used_at = NULL;
   IF NEW.expires_at IS NULL OR NEW.expires_at <= now() OR NEW.expires_at > now() + interval '5 minutes' THEN RAISE EXCEPTION 'Invalid download grant lifetime'; END IF;
+  -- R2: issuing waits for an erasure in progress and then sees its result.
+  PERFORM 1 FROM public.careers_applications AS a WHERE a.id = NEW.application_id AND a.anonymized_at IS NULL FOR SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Only a clean, released document can be downloaded'; END IF;
   IF NOT EXISTS (SELECT 1 FROM public.careers_application_documents AS d JOIN public.careers_applications AS a ON a.id = d.application_id
                  WHERE d.id = NEW.document_id AND d.application_id = NEW.application_id AND a.anonymized_at IS NULL
                  AND d.inspection_status = 'passed' AND d.scan_status = 'clean' AND d.released_at IS NOT NULL AND d.deleted_at IS NULL) THEN
@@ -377,6 +412,40 @@ BEGIN
  END IF;
  NEW.used_at = now(); RETURN NEW;
 END $$;
+
+-- 7a (R2). Append-only tables. Identical to the installed function except for one exception, for erasure only: the backend
+--    may empty the candidate link of a history or consent row, and nothing else, once its application is anonymized.
+CREATE OR REPLACE FUNCTION public.careers_block_change() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+ IF TG_OP = 'UPDATE' AND TG_TABLE_NAME IN ('careers_application_events','careers_consents') AND current_user = 'service_role' THEN
+  IF OLD.candidate_id IS NOT NULL AND NEW.candidate_id IS NULL AND OLD.application_id IS NOT NULL
+     AND (to_jsonb(NEW) - 'candidate_id') = (to_jsonb(OLD) - 'candidate_id')
+     AND EXISTS (SELECT 1 FROM public.careers_applications AS a WHERE a.id = OLD.application_id AND a.anonymized_at IS NOT NULL) THEN
+   RETURN NEW;
+  END IF;
+ END IF;
+ RAISE EXCEPTION '% is append-only', TG_TABLE_NAME;
+END $$;
+GRANT UPDATE (candidate_id) ON public.careers_application_events, public.careers_consents TO service_role;
+
+-- 7b (R2). What an anonymized application leaves behind. Runs in the same statement as the anonymization, so there is no
+--    moment at which the application is anonymized and one of these still names or leads to the person: file names and
+--    notes are replaced by the fixed marker (the existing guards allow exactly that), later applications stop pointing
+--    here, history and consent rows keep the application but lose the candidate, and the stored fingerprint of the
+--    submitted details is removed (a repeated submission is then refused instead of answered).
+CREATE FUNCTION public.careers_erase_application_links() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+ UPDATE public.careers_application_documents SET original_filename = '[redacted]' WHERE application_id = NEW.id AND original_filename <> '[redacted]';
+ UPDATE public.careers_application_notes SET body = '[redacted]' WHERE application_id = NEW.id AND body <> '[redacted]';
+ UPDATE public.careers_applications SET repeat_of = NULL WHERE repeat_of = NEW.id;
+ UPDATE public.careers_application_events SET candidate_id = NULL WHERE application_id = NEW.id AND candidate_id IS NOT NULL;
+ UPDATE public.careers_consents SET candidate_id = NULL WHERE application_id = NEW.id AND candidate_id IS NOT NULL;
+ UPDATE public.careers_upload_intents SET payload_sha256 = NULL WHERE idempotency_key = NEW.idempotency_key AND payload_sha256 IS NOT NULL;
+ RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION public.careers_erase_application_links() FROM PUBLIC, anon, authenticated;
+CREATE TRIGGER careers_erase_application_links AFTER UPDATE ON public.careers_applications FOR EACH ROW
+ WHEN (OLD.anonymized_at IS NULL AND NEW.anonymized_at IS NOT NULL) EXECUTE FUNCTION public.careers_erase_application_links();
 
 -- 8. Using a download grant. Staff can no longer mark a grant as used by writing to the table. The only route is the
 --    function below: it needs the secret token itself (not the grant's id), acts only for the signed-in staff member, and
@@ -422,7 +491,7 @@ ALTER FUNCTION public.careers_use_download_grant(text) OWNER TO sync_careers_gra
 REVOKE ALL ON FUNCTION public.careers_use_download_grant(text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.careers_use_download_grant(text) TO authenticated;   -- the staff member's own session only, never the backend key
 
--- 9. Opening a submission attempt (backend only). Re-checks the vacancy, caps the number of unfinished uploads, and
+-- 9. Opening a submission attempt (backend only). Re-checks the vacancy, caps the number of outstanding upload addresses, and
 --    chooses the storage location itself: the browser never names a path.
 CREATE FUNCTION public.careers_upload_intent_open(p_slug text, p_token_sha256 text, p_ttl interval, p_max_open_job integer, p_max_open_total integer)
  RETURNS jsonb LANGUAGE plpgsql SET search_path = pg_catalog AS $$
@@ -433,16 +502,18 @@ BEGIN
   RAISE EXCEPTION 'Invalid submission attempt parameters';
  END IF;
  IF NOT public.careers_native_applications_enabled() THEN RETURN jsonb_build_object('ok', false, 'code', 'disabled'); END IF;
- SELECT x.id INTO j FROM public.careers_jobs AS x WHERE x.slug = p_slug AND x.status = 'active' AND (x.expires_at IS NULL OR x.expires_at > now()) AND x.application_method = 'native';
- IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'code', 'closed'); END IF;
- -- Count and insert as one step. An attempt counts as unfinished for 135 minutes: a signed upload address stays usable
- -- for two hours whatever the attempt's own lifetime is.
+ -- Count and insert as one step (R2). Every attempt counts for 135 minutes from the real moment it was opened, whether
+ -- it was finished, refused, removed early or left to lapse: the signed upload address issued for it (seconds after
+ -- this call) stays usable for two hours whatever became of the attempt, and 15 minutes are kept as a margin.
+ -- The vacancy is checked after the wait for the lock, at the real current time.
  PERFORM pg_advisory_xact_lock(7304110001);
+ SELECT x.id INTO j FROM public.careers_jobs AS x WHERE x.slug = p_slug AND x.status = 'active' AND (x.expires_at IS NULL OR x.expires_at > clock_timestamp()) AND x.application_method = 'native';
+ IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'code', 'closed'); END IF;
  SELECT count(*) FILTER (WHERE i.job_id = j), count(*) INTO n_job, n_all FROM public.careers_upload_intents AS i
-  WHERE i.consumed_at IS NULL AND i.removed_at IS NULL AND i.created_at > now() - interval '135 minutes';
+  WHERE i.created_at > clock_timestamp() - interval '135 minutes';
  IF n_job >= p_max_open_job OR n_all >= p_max_open_total THEN RETURN jsonb_build_object('ok', false, 'code', 'busy'); END IF;
- INSERT INTO public.careers_upload_intents (job_id, storage_path, idempotency_key, expires_at, token_sha256)
-  VALUES (j, gen_random_uuid()::text || '/' || gen_random_uuid()::text, gen_random_uuid(), now() + p_ttl, p_token_sha256)
+ INSERT INTO public.careers_upload_intents (job_id, storage_path, idempotency_key, created_at, expires_at, token_sha256)
+  VALUES (j, gen_random_uuid()::text || '/' || gen_random_uuid()::text, gen_random_uuid(), clock_timestamp(), clock_timestamp() + p_ttl, p_token_sha256)
   RETURNING id, storage_path, expires_at INTO r;
  RETURN jsonb_build_object('ok', true, 'attempt_id', r.id, 'storage_path', r.storage_path, 'expires_at', r.expires_at);
 END $$;
@@ -464,15 +535,16 @@ BEGIN
   IF it.payload_sha256 IS DISTINCT FROM ph THEN RETURN jsonb_build_object('ok', false, 'code', 'conflict'); END IF;
   RETURN jsonb_build_object('ok', true, 'replayed', true, 'reference', (SELECT a.reference FROM public.careers_applications AS a WHERE a.idempotency_key = it.idempotency_key));
  END IF;
- IF it.removed_at IS NOT NULL OR it.expires_at <= now() THEN RETURN jsonb_build_object('ok', false, 'code', 'attempt_expired'); END IF;
+ -- R2: every deadline below is judged at the real current time, after the wait for the attempt's row.
+ IF it.removed_at IS NOT NULL OR it.expires_at <= clock_timestamp() THEN RETURN jsonb_build_object('ok', false, 'code', 'attempt_expired'); END IF;
  -- The vacancy is checked again now, not only when the form was opened; the row lock makes a closure in progress win.
  IF NOT public.careers_native_applications_enabled() THEN RETURN jsonb_build_object('ok', false, 'code', 'disabled'); END IF;
- PERFORM 1 FROM public.careers_jobs AS j WHERE j.id = it.job_id AND j.status = 'active' AND (j.expires_at IS NULL OR j.expires_at > now()) AND j.application_method = 'native' FOR SHARE;
+ PERFORM 1 FROM public.careers_jobs AS j WHERE j.id = it.job_id AND j.status = 'active' AND (j.expires_at IS NULL OR j.expires_at > clock_timestamp()) AND j.application_method = 'native' FOR SHARE;
  IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'code', 'closed'); END IF;
  -- Privacy notice: the version in force now for this language, chosen by the database, never by the browser.
  lang := p_payload ->> 'language';
  IF lang IS NULL OR lang NOT IN ('en','es') THEN RETURN jsonb_build_object('ok', false, 'code', 'invalid'); END IF;
- SELECT n.id INTO notice FROM public.careers_privacy_notices AS n WHERE n.language = lang AND n.effective_from <= now() ORDER BY n.effective_from DESC, n.created_at DESC, n.id LIMIT 1;
+ SELECT n.id INTO notice FROM public.careers_privacy_notices AS n WHERE n.language = lang AND n.effective_from <= clock_timestamp() ORDER BY n.effective_from DESC, n.created_at DESC, n.id LIMIT 1;
  IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'code', 'notice_unavailable'); END IF;
  IF (p_payload ->> 'notice_id') IS DISTINCT FROM notice::text THEN RETURN jsonb_build_object('ok', false, 'code', 'notice_changed'); END IF;
  IF (p_payload -> 'recruitment_consent') IS DISTINCT FROM 'true'::jsonb THEN RETURN jsonb_build_object('ok', false, 'code', 'consent_required'); END IF;
@@ -499,6 +571,12 @@ BEGIN
  em := lower(v ->> 'email');
  -- Two submissions with the same email are processed one after the other, so they cannot both create a candidate.
  PERFORM pg_advisory_xact_lock(hashtextextended('careers_email:' || em, 0));
+ -- R2: that wait took real time. The attempt and the vacancy are checked once more, immediately before anything is written
+ -- (the vacancy row is already locked, so only its expiry date can have passed).
+ IF it.expires_at <= clock_timestamp() THEN RETURN jsonb_build_object('ok', false, 'code', 'attempt_expired'); END IF;
+ IF NOT EXISTS (SELECT 1 FROM public.careers_jobs AS j WHERE j.id = it.job_id AND (j.expires_at IS NULL OR j.expires_at > clock_timestamp())) THEN
+  RETURN jsonb_build_object('ok', false, 'code', 'closed');
+ END IF;
  -- A matching email never merges or overwrites: the existing person becomes a suggestion for an Admin to decide.
  SELECT c.id INTO matched FROM public.careers_candidates AS c WHERE c.email_normalized = em AND c.anonymized_at IS NULL AND c.merged_into IS NULL ORDER BY c.created_at, c.id LIMIT 1;
  IF matched IS NULL THEN
@@ -569,7 +647,7 @@ DO $$ DECLARE u oid := 'public.careers_use_download_grant(text)'::regprocedure; 
   RAISE EXCEPTION 'A record count changed';
  END IF;
  IF (SELECT count(*) FROM pg_catalog.pg_proc AS p JOIN careers_c_before AS b ON b.name = p.proname
-     WHERE p.pronamespace = 'public'::regnamespace AND p.proowner = b.owner AND coalesce(p.proacl::text,'') = b.acl AND p.prosecdef = b.secdef AND coalesce(p.proconfig::text,'') = b.config) <> 5 THEN
+     WHERE p.pronamespace = 'public'::regnamespace AND p.proowner = b.owner AND coalesce(p.proacl::text,'') = b.acl AND p.prosecdef = b.secdef AND coalesce(p.proconfig::text,'') = b.config) <> 6 THEN
   RAISE EXCEPTION 'Owner, permissions or settings of a replaced function changed';
  END IF;
  FOREACH f IN ARRAY ARRAY['public.careers_upload_intent_open(text, text, interval, integer, integer)'::regprocedure::oid, 'public.careers_submit_application(uuid, text, jsonb, jsonb)'::regprocedure::oid,
@@ -598,6 +676,13 @@ DO $$ DECLARE u oid := 'public.careers_use_download_grant(text)'::regprocedure; 
             AND table_name IN ('careers_upload_intents','careers_application_documents') AND column_name IN ('token_sha256','payload_sha256','inspection_sha256','scan_sha256')) THEN
   RAISE EXCEPTION 'A new column is readable by staff or visitors';
  END IF;
+ -- R2
+ IF (SELECT count(*) FROM pg_catalog.pg_trigger WHERE tgrelid = 'public.careers_applications'::regclass AND tgname = 'careers_erase_application_links' AND tgenabled = 'O') <> 1
+    OR pg_catalog.has_function_privilege('anon', 'public.careers_erase_application_links()', 'EXECUTE') OR pg_catalog.has_function_privilege('authenticated', 'public.careers_erase_application_links()', 'EXECUTE')
+    OR (SELECT p.prosecdef FROM pg_catalog.pg_proc AS p WHERE p.oid = 'public.careers_erase_application_links()'::regprocedure)
+    OR pg_catalog.has_column_privilege('authenticated', 'public.careers_application_events', 'candidate_id', 'UPDATE') OR pg_catalog.has_column_privilege('anon', 'public.careers_consents', 'candidate_id', 'UPDATE') THEN
+  RAISE EXCEPTION 'The erasure trigger or its permissions are not as intended';
+ END IF;
  IF pg_catalog.has_table_privilege('service_role', 'public.careers_upload_intents', 'TRUNCATE') OR pg_catalog.has_table_privilege('service_role', 'public.careers_application_documents', 'TRUNCATE') THEN
   RAISE EXCEPTION 'Backend holds TRUNCATE';
  END IF;
@@ -616,7 +701,7 @@ SELECT pg_temp.test('C01', $t$  -- baseline, real records untouched, structure a
    (SELECT count(*) FROM public.careers_consents), (SELECT count(*) FROM public.careers_privacy_notices), (SELECT count(*) FROM public.careers_upload_intents), (SELECT count(*) FROM public.careers_download_grants))$q$, (SELECT v FROM ids WHERE k='cnt0'));
  PERFORM pg_temp.eq('p', 'select public.careers_native_applications_enabled()::text', 'false');
  -- fingerprint lines: everything that existed and was not meant to change is identical
- PERFORM pg_temp.eq('p', $q$select count(*) from (select x from fp_pre except select x from pg_temp.fpl() x) q where x !~ '^(f public\.careers_(validate_application|validate_candidate|stamp_staff_row|guard_document|guard_download_grant|role|actor)\(|c careers_(application_documents|applications|download_grants) |p careers_download_grants careers_grants_use_own |m |n public )'$q$, '0');
+ PERFORM pg_temp.eq('p', $q$select count(*) from (select x from fp_pre except select x from pg_temp.fpl() x) q where x !~ '^(f public\.careers_(validate_application|validate_candidate|stamp_staff_row|guard_document|guard_download_grant|block_change|role|actor)\(|c careers_(application_documents|applications|download_grants) |c careers_(application_events|consents) candidate_id |p careers_download_grants careers_grants_use_own |m |n public )'$q$, '0');
  PERFORM pg_temp.eq('p', $q$select string_agg(rolname||':'||rolcanlogin||rolsuper||rolbypassrls||rolinherit||rolcreaterole, ',') from pg_roles where rolname='sync_careers_grant_consumer'$q$, 'sync_careers_grant_consumer:falsefalsefalsefalsefalse');
  FOREACH fn IN ARRAY ARRAY[$q$public.careers_upload_intent_open('x','{TH}','15 minutes',5,5)$q$, $q$public.careers_submit_application(gen_random_uuid(),'{TH}','{}','{}')$q$, $q$public.careers_record_document_checks(gen_random_uuid(),'{H}','passed','e','clean','e')$q$] LOOP
   PERFORM pg_temp.f('n', 'select '||fn, 'permission denied'); PERFORM pg_temp.f('aA', 'select '||fn, 'permission denied'); PERFORM pg_temp.f('aO', 'select '||fn, 'permission denied'); END LOOP;
@@ -688,7 +773,7 @@ SELECT pg_temp.test('C03', $t$  -- opening a submission attempt: eligible vacanc
  PERFORM pg_temp.eq('s', $q$select public.careers_upload_intent_open('rehearsal-open-role','{TH}','15 minutes',2,2000)->>'ok'$q$, 'true');
  PERFORM pg_temp.eq('s', $q$select public.careers_upload_intent_open('rehearsal-open-role','{TH}','15 minutes',2,2000)->>'code'$q$, 'busy');
  PERFORM pg_temp.eq('s', $q$select public.careers_upload_intent_open('rehearsal-open-role','{TH}','15 minutes',500,2)->>'code'$q$, 'busy');
- PERFORM pg_temp.eq('s', $q$select count(*)||' '||count(distinct storage_path)||' '||count(distinct idempotency_key)||' '||bool_and(consumed_at is null and expires_at > now() and expires_at <= now()+interval '15 minutes') from public.careers_upload_intents where job_id='{jo}'$q$, '2 2 2 true');
+ PERFORM pg_temp.eq('s', $q$select count(*)||' '||count(distinct storage_path)||' '||count(distinct idempotency_key)||' '||bool_and(consumed_at is null and expires_at > now() and expires_at <= clock_timestamp()+interval '15 minutes') from public.careers_upload_intents where job_id='{jo}'$q$, '2 2 2 true');
  FOREACH s IN ARRAY ARRAY['aA','aE','aO','n'] LOOP PERFORM pg_temp.f(s, 'select * from public.careers_upload_intents', 'permission denied'); END LOOP;
  END;
 $t$);
@@ -790,7 +875,7 @@ SELECT pg_temp.test('C09', $t$  -- anonymized applications: one-way, complete, a
  PERFORM pg_temp.er('a', 'application_id', 'documents_deleted');
  PERFORM pg_temp.f('s', $q$update public.careers_applications set anonymized_at=now() where id='{a}'$q$, 'Anonymization requires a recorded erasure');
  PERFORM pg_temp.f('aA', $q$update public.careers_applications set anonymized_at=now() where id='{a}'$q$, 'permission denied');
- PERFORM pg_temp.er('a');
+ PERFORM pg_temp.er('a'); PERFORM pg_temp.x('s', $q${U}deleted_at=now() where id='{a_d}'$q$);                            -- revision 2: the file goes first (C16)
  PERFORM pg_temp.x('s', $q$update public.careers_applications set anonymized_at=now()-interval '1 year' where id='{a}'$q$);   -- the caller removes nothing itself
  PERFORM pg_temp.eq('s', $q$select concat_ws('|', (anonymized_at=now()), coalesce(submitted_first_name, submitted_last_name, submitted_email, submitted_email_normalized, submitted_phone, submitted_location, submitted_position, submitted_linkedin_url, comments, '<all empty>')) from public.careers_applications where id='{a}'$q$, 't|<all empty>');
  FOREACH cv SLICE 1 IN ARRAY ARRAY[['submitted_first_name',$q$'Ana'$q$],['submitted_last_name',$q$'F'$q$],['submitted_email',$q$'ana@example.invalid'$q$],['submitted_phone',$q$'1'$q$],['submitted_location',$q$'x'$q$],
@@ -811,8 +896,7 @@ SELECT pg_temp.test('C09', $t$  -- anonymized applications: one-way, complete, a
  PERFORM pg_temp.app('b'); PERFORM pg_temp.doc('b_d', 'b', 61);
  PERFORM pg_temp.f('s', $q${U}original_filename='[redacted]' where id='{b_d}'$q$, 'can only be redacted after anonymization');  -- not anonymized: the name is permanent
  PERFORM pg_temp.x('s', $q${U}inspection_status='passed', inspection_engine='pdf-structure-v1', inspection_sha256=sha256, scan_status='clean', scan_engine='clamav', scan_sha256=sha256 where id='{b_d}'$q$);
- PERFORM pg_temp.er('b'); PERFORM pg_temp.x('s', $q$update public.careers_applications set anonymized_at=now() where id='{b}'$q$);
- PERFORM pg_temp.f('s', $q${U}{REL} where id='{b_d}'$q$, 'anonymized application cannot be released');
+ PERFORM pg_temp.er('b'); PERFORM pg_temp.f('s', $q$update public.careers_applications set anonymized_at=now() where id='{b}'$q$, 'only after its documents are deleted');  -- revision 2: a releasable file cannot outlive its application
  PERFORM pg_temp.eq('s', $q${EV} application_id='{a}' and event_type in ('anonymized','consent_withdrawn','document_deleted')$q$, 'anonymized,consent_withdrawn,document_deleted');
  END;
 $t$);
@@ -841,7 +925,7 @@ SELECT pg_temp.test('C10', $t$  -- anonymized candidates, and the note redaction
  PERFORM pg_temp.f('s', format(red, '[redacted]'), 'append-only');                                                  -- recorded but not yet anonymized
  PERFORM pg_temp.x('s', $q$update public.careers_applications set anonymized_at=now() where id='{a}'$q$);
  PERFORM pg_temp.f('s', format(red, 'rewritten by the backend'), 'append-only'); PERFORM pg_temp.f('aA', format(red, '[redacted]'), 'permission denied'); PERFORM pg_temp.f('p', format(red, 'x'), 'append-only');
- PERFORM pg_temp.x('s', format(red, '[redacted]'));
+ PERFORM pg_temp.f('s', format(red, '[redacted]'), 'append-only');                                                  -- revision 2: already redacted by the anonymization itself
  PERFORM pg_temp.eq('s', $q$select body||'|'||author_user_id from public.careers_application_notes where id='{n}'$q$, '[redacted]|{E}');
  PERFORM pg_temp.eq('s', $q${EV} application_id='{a}' and event_type like 'note_%'$q$, 'note_added,note_redacted');
  PERFORM pg_temp.eq('s', $q$select (lower(string_agg(detail::text, ' ')) like '%remark%')::text from public.careers_application_events where application_id='{a}'$q$, 'false');
@@ -947,6 +1031,115 @@ SELECT pg_temp.test('C13', $t$  -- security results: each bound to the checksum 
  PERFORM pg_temp.doc('d5', 'm', 74);
  PERFORM pg_temp.eq('s', $q$select concat_ws('|', inspection_status, scan_status, bucket, coalesce(inspection_sha256, scan_sha256, 'none')) from public.careers_application_documents where id='{d5}'$q$, 'pending|pending|careers-cv-quarantine|none');
  PERFORM pg_temp.f('s', pg_temp.gq2('d5','m','E','r'), 'Only a clean, released document');
+ END;
+$t$);
+-- ===== MIGRATION C REVISION 2: INDEPENDENT REVIEW CORRECTIONS C-R01 TO C-R06 (switch still on, simulated) =====
+SELECT pg_temp.test('C15', $t$  -- C-R01: every outstanding upload address counts until it can no longer be used
+ DECLARE cap text := $q$select coalesce(r->>'code','opened') from public.careers_upload_intent_open('rehearsal-open-role','{TH}','15 minutes',%s,%s) r$q$; BEGIN
+ PERFORM pg_temp.x('s', $q$update public.careers_upload_intents set created_at=now()-interval '3 hours'$q$);       -- everything earlier has lapsed
+ PERFORM pg_temp.op('q1'); PERFORM pg_temp.op('q2'); PERFORM pg_temp.op('q3'); PERFORM pg_temp.op('q4');
+ PERFORM pg_temp.rx('s', pg_temp.sq('q1', '{"email":"q1@example.invalid"}'), '^APP-');                              -- q1 finalized
+ PERFORM pg_temp.x('s', $q$update public.careers_upload_intents set expires_at=clock_timestamp() where id='{q2}'$q$);                     -- q2 refused (invalid file): ended at once
+ PERFORM pg_temp.x('s', $q$update public.careers_upload_intents set removed_at=now() where id='{q3}'$q$);                                 -- q3 removed early
+ PERFORM pg_temp.x('s', $q$update public.careers_upload_intents set expires_at=clock_timestamp()-interval '1 minute' where id='{q4}'$q$); -- q4 lapsed
+ PERFORM pg_temp.eq('s', format(cap, 4, 2000), 'busy'); PERFORM pg_temp.eq('s', format(cap, 500, 4), 'busy');
+ PERFORM pg_temp.eq('s', format(cap, 5, 5), 'opened'); PERFORM pg_temp.eq('s', format(cap, 5, 2000), 'busy');       -- exactly four were counted, now five
+ PERFORM pg_temp.x('s', $q$update public.careers_upload_intents set created_at=clock_timestamp()-interval '134 minutes' where created_at > now()-interval '2 hours'$q$);
+ PERFORM pg_temp.eq('s', format(cap, 5, 2000), 'busy');                                                             -- still usable: still counted
+ PERFORM pg_temp.x('s', $q$update public.careers_upload_intents set created_at=clock_timestamp()-interval '136 minutes' where created_at > now()-interval '170 minutes'$q$);
+ PERFORM pg_temp.eq('s', format(cap, 1, 1), 'opened');                                                              -- nothing can arrive any more
+ PERFORM pg_temp.eq('s', $q$select (created_at > now() and expires_at > created_at)::text from public.careers_upload_intents order by created_at desc limit 1$q$, 'true');  -- stamped with the real time
+ END;
+$t$);
+SELECT pg_temp.test('C16', $t$  -- C-R02: an anonymized application or candidate cannot be traced back to the person
+ DECLARE an text := $q$update public.careers_%s set anonymized_at=now() where id='{%s}'$q$; BEGIN
+ PERFORM pg_temp.app('a'); PERFORM pg_temp.app('b', 'jo', 'Ana.Fictional@Example.invalid ', ',repeat_of', $q$,'{a}'$q$); PERFORM pg_temp.doc('a_d', 'a', 80);
+ PERFORM pg_temp.sv('n', 'aE', $q$insert into public.careers_application_notes(application_id,body) values('{a}','Ana Ficticia called from +52 55 1111 1111') returning id$q$);
+ PERFORM pg_temp.x('s', $q$insert into public.careers_consents(application_id,candidate_id,purpose,action,notice_id,language) values('{a}','{a_c}','recruitment','granted','{N}','en'),('{b}','{b_c}','recruitment','granted','{N}','en')$q$);
+ PERFORM pg_temp.er('a_c', 'candidate_id');
+ PERFORM pg_temp.f('s', format(an, 'applications', 'a'), 'Anonymization requires a recorded erasure');                 -- an entry for the person is not enough
+ PERFORM pg_temp.er('a');
+ PERFORM pg_temp.f('s', format(an, 'applications', 'a'), 'only after its documents are deleted');
+ PERFORM pg_temp.x('s', $q${U}deleted_at=now() where id='{a_d}'$q$);
+ PERFORM pg_temp.eq('s', $q$select (count(*)>0)::text from public.careers_application_events where application_id='{a}' and candidate_id='{a_c}'$q$, 'true');
+ PERFORM pg_temp.x('s', format(an, 'applications', 'a'));
+ PERFORM pg_temp.eq('s', $q$select coalesce(candidate_id::text, matched_candidate_id::text, repeat_of::text, 'no links') from public.careers_applications where id='{a}'$q$, 'no links');
+ PERFORM pg_temp.eq('s', $q$select coalesce(repeat_of::text,'cleared') from public.careers_applications where id='{b}'$q$, 'cleared');
+ PERFORM pg_temp.eq('s', $q$select (select original_filename from public.careers_application_documents where id='{a_d}')||'|'||(select body from public.careers_application_notes where id='{n}')$q$, '[redacted]|[redacted]');
+ PERFORM pg_temp.eq('s', $q$select concat_ws(',', (select count(*) from public.careers_application_events where application_id='{a}' and candidate_id is not null), (select count(*) from public.careers_consents where application_id='{a}' and candidate_id is not null),
+  (select count(*) from public.careers_consents where application_id='{a}'), (select (count(*)>=3)::text from public.careers_application_events where application_id='{a}'))$q$, '0,0,1,true');   -- rows kept, link gone
+ PERFORM pg_temp.f('s', $q$insert into public.careers_applications(job_id,candidate_id,submitted_first_name,repeat_of) values('{jo}','{b_c}','Ana','{a}')$q$, 'cannot refer to an anonymized application');
+ -- the exception in the append-only rule is exactly that one change
+ PERFORM pg_temp.f('s', $q$update public.careers_application_events set candidate_id=null where application_id='{b}'$q$, 'append-only');
+ PERFORM pg_temp.f('s', $q$update public.careers_consents set candidate_id=null where application_id='{b}'$q$, 'append-only');
+ PERFORM pg_temp.f('s', $q$update public.careers_application_events set candidate_id='{b_c}' where application_id='{a}'$q$, 'append-only');
+ PERFORM pg_temp.f('s', $q$update public.careers_application_events set event_type='x' where application_id='{a}'$q$, '');
+ PERFORM pg_temp.f('s', $q$delete from public.careers_application_events where application_id='{a}'$q$, '');
+ PERFORM pg_temp.f('aA', $q$update public.careers_application_events set candidate_id=null where application_id='{b}'$q$, '');
+ -- candidates
+ PERFORM pg_temp.er('b_c', 'candidate_id');
+ PERFORM pg_temp.f('s', format(an, 'candidates', 'b_c'), 'only after its applications and merged records');
+ PERFORM pg_temp.sv('sr', 's', $q$insert into public.careers_candidates(first_name,email,source,source_reference) values('Ana','sr@example.invalid','manual','Referred by Ana Ficticia') returning id$q$);
+ PERFORM pg_temp.cand('dup', 'dup@example.invalid'); PERFORM pg_temp.x('aA', $q$update public.careers_candidates set merged_into='{sr}' where id='{dup}'$q$);
+ PERFORM pg_temp.sv('m', 's', $q$insert into public.careers_applications(job_id,matched_candidate_id,match_status,submitted_first_name) values('{jo}','{sr}','suggested','Ana') returning id$q$);
+ PERFORM pg_temp.er('sr', 'candidate_id'); PERFORM pg_temp.er('dup', 'candidate_id');
+ PERFORM pg_temp.f('s', format(an, 'candidates', 'sr'), 'only after its applications and merged records');
+ PERFORM pg_temp.x('s', format(an, 'candidates', 'dup'));
+ PERFORM pg_temp.eq('s', $q$select coalesce(merged_into::text,'unlinked') from public.careers_candidates where id='{dup}'$q$, 'unlinked');
+ PERFORM pg_temp.x('s', format(an, 'candidates', 'sr'));
+ PERFORM pg_temp.eq('s', $q$select coalesce(source_reference,'empty')||'|'||source from public.careers_candidates where id='{sr}'$q$, 'empty|manual');
+ PERFORM pg_temp.eq('s', $q$select coalesce(matched_candidate_id::text,'none')||'|'||match_status from public.careers_applications where id='{m}'$q$, 'none|rejected');
+ PERFORM pg_temp.f('s', $q$update public.careers_candidates set source_reference='Ana again' where id='{sr}'$q$, '');
+ -- the fingerprint of the submitted details goes too; a repeated submission is then refused, not answered
+ PERFORM pg_temp.op('k9'); PERFORM pg_temp.sv('r9', 's', pg_temp.sq('k9', '{"email":"k9@example.invalid"}'));
+ PERFORM pg_temp.sv('a9', 's', $q$select id from public.careers_applications where reference='{r9}'$q$);
+ PERFORM pg_temp.x('s', $q${U}deleted_at=now() where application_id='{a9}'$q$); PERFORM pg_temp.er('a9'); PERFORM pg_temp.x('s', format(an, 'applications', 'a9'));
+ PERFORM pg_temp.eq('s', $q$select coalesce(payload_sha256,'cleared') from public.careers_upload_intents where id='{k9}'$q$, 'cleared');
+ PERFORM pg_temp.eq('s', pg_temp.sq('k9', '{"email":"k9@example.invalid"}'), 'conflict');
+ END;
+$t$);
+SELECT pg_temp.test('C17', $t$  -- C-R04: deadlines are judged at the real current time (this whole rehearsal is one transaction, so now() stands still)
+ BEGIN PERFORM pg_temp.op('k1'); PERFORM pg_temp.op('k2');
+ PERFORM pg_temp.x('s', $q$update public.careers_upload_intents set expires_at=clock_timestamp()+interval '250 milliseconds' where id='{k1}'$q$);
+ PERFORM pg_sleep(0.4);
+ PERFORM pg_temp.eq('s', $q$select (expires_at > now() and expires_at <= clock_timestamp())::text from public.careers_upload_intents where id='{k1}'$q$, 'true');   -- valid by the transaction's clock, lapsed in reality
+ PERFORM pg_temp.eq('s', pg_temp.sq('k1', '{"email":"k1@example.invalid"}'), 'attempt_expired');
+ PERFORM pg_temp.x('aA', $q$update public.careers_jobs set expires_at=clock_timestamp()+interval '250 milliseconds' where id='{jo}'$q$);
+ PERFORM pg_sleep(0.4);
+ PERFORM pg_temp.eq('s', $q$select public.careers_upload_intent_open('rehearsal-open-role','{TH}','15 minutes',500,2000)->>'code'$q$, 'closed');
+ PERFORM pg_temp.eq('s', pg_temp.sq('k2', '{"email":"k2@example.invalid"}'), 'closed');
+ PERFORM pg_temp.f('s', $q$insert into public.careers_applications(job_id,submitted_first_name) values('{jo}','Ana')$q$, 'not accepting applications');
+ PERFORM pg_temp.x('aA', $q$update public.careers_jobs set expires_at=null where id='{jo}'$q$);
+ PERFORM pg_temp.rx('s', pg_temp.sq('k2', '{"email":"k2@example.invalid"}'), '^APP-');
+ PERFORM pg_temp.ne('a deadline passing during a wait for a lock NOT EXECUTED: single session (isolated database: passed with separate connections)');
+ END;
+$t$);
+SELECT pg_temp.test('C18', $t$  -- C-R05: existing guarantees. A document always has a valid checksum; a result without the same checksum cannot be stored
+ BEGIN PERFORM pg_temp.app('a'); PERFORM pg_temp.doc('a_d', 'a', 81);
+ PERFORM pg_temp.eq('p', $q$select attnotnull::text from pg_attribute where attrelid='public.careers_application_documents'::regclass and attname='sha256'$q$, 'true');
+ PERFORM pg_temp.f('s', $q$update public.careers_application_documents set deleted_at=now() where id='{a_d}' and false; {DI}) values('{a}','66666666-6666-4666-8666-666666666682/77777777-7777-4777-8777-777777777782','cv.pdf','pdf',10,null)$q$, 'null value');
+ PERFORM pg_temp.f('s', $q${DI}) values('{a}','66666666-6666-4666-8666-666666666683/77777777-7777-4777-8777-777777777783','cv.pdf','pdf',10,'abc')$q$, 'check constraint');
+ PERFORM pg_temp.f('s', $q${U}sha256=repeat('e',64) where id='{a_d}'$q$, 'Document identity is permanent');
+ PERFORM pg_temp.f('s', $q${U}inspection_status='passed', inspection_engine='pdf-structure-v1' where id='{a_d}'$q$, 'careers_documents_inspection_checksum_check');
+ PERFORM pg_temp.f('s', $q${U}inspection_status='passed', inspection_engine='pdf-structure-v1', inspection_sha256=repeat('e',64) where id='{a_d}'$q$, 'careers_documents_inspection_checksum_check');
+ PERFORM pg_temp.f('s', $q${U}scan_status='clean', scan_engine='clamav-1.5' where id='{a_d}'$q$, 'careers_documents_scan_checksum_check');
+ PERFORM pg_temp.f('s', $q${U}scan_status='infected', scan_engine='clamav-1.5', scan_sha256=repeat('e',64) where id='{a_d}'$q$, 'careers_documents_scan_checksum_check');
+ PERFORM pg_temp.eq('s', pg_temp.rc('a_d', NULL, 'passed', 'clean'), 'checksum_mismatch');
+ PERFORM pg_temp.eq('s', $q$select concat_ws('|', inspection_status, scan_status, coalesce(inspection_sha256, scan_sha256, 'none'), released_at is null) from public.careers_application_documents where id='{a_d}'$q$, 'pending|failed|none|t');
+ END;
+$t$);
+SELECT pg_temp.test('C19', $t$  -- C-R06: nothing personal, no link and no authorization after an erasure
+ BEGIN PERFORM pg_temp.rel('a', 84);
+ PERFORM pg_temp.x('s', pg_temp.gq2('a_d','a','E','w'));                                                           -- issued while the document was available
+ PERFORM pg_temp.x('s', $q${U}deleted_at=now() where id='{a_d}'$q$); PERFORM pg_temp.er('a');
+ PERFORM pg_temp.x('s', $q$update public.careers_applications set anonymized_at=now() where id='{a}'$q$);
+ PERFORM pg_temp.eq('aE', pg_temp.ug('w'), 'refused');                                                             -- an unused authorization dies with the erasure
+ PERFORM pg_temp.f('s', pg_temp.gq2('a_d','a','E','v'), 'Only a clean, released document');
+ PERFORM pg_temp.f('s', $q$insert into public.careers_consents(application_id,purpose,action,notice_id,language) values('{a}','recruitment','granted','{N}','en')$q$, 'Consent cannot be recorded for an anonymized record');
+ PERFORM pg_temp.f('aE', $q$insert into public.careers_application_notes(application_id,body) values('{a}','x')$q$, 'Notes cannot be added to an anonymized application');
+ PERFORM pg_temp.eq('p', $q$select string_agg(p.proname, ',' order by p.proname) from pg_proc p where p.pronamespace='public'::regnamespace and p.prosrc like '%FOR SHARE%'$q$,
+  'careers_guard_document,careers_guard_download_grant,careers_stamp_staff_row,careers_submit_application,careers_validate_application');     -- one strategy: every writer shares the row the erasure takes
+ PERFORM pg_temp.ne('writes racing an erasure NOT EXECUTED: single session (isolated database: passed with separate connections)');
  END;
 $t$);
 -- ===== ACCEPTANCE TESTS 01-17 =====
@@ -1352,7 +1545,7 @@ SELECT pg_temp.test('41', $t$
  PERFORM pg_temp.cand('gone', 'gone@example.invalid'); PERFORM pg_temp.cand('tg', 'target@example.invalid');
  PERFORM pg_temp.x('s', $q$insert into public.careers_erasure_log(candidate_id,scope,reason) values('{gone}','anonymized','retention')$q$);
  PERFORM pg_temp.x('s', $q$update public.careers_candidates set anonymized_at=now(), merged_into='{tg}', first_name=null, last_name=null, email=null, phone=null where id='{gone}'$q$);
- PERFORM pg_temp.eq('s', $q${EV} candidate_id='{gone}' and event_type<>'candidate_created'$q$, 'candidate_anonymized,candidate_merged,candidate_updated');
+ PERFORM pg_temp.eq('s', $q${EV} candidate_id='{gone}' and event_type<>'candidate_created'$q$, 'candidate_anonymized,candidate_updated');
  PERFORM pg_temp.eq('s', $q$select (lower(string_agg(detail::text, ' ')) ~ 'example\.invalid|ana|ficticia|0000-0000')::text from public.careers_application_events where candidate_id='{gone}' or application_id in ('{a}','{b}','{k}')$q$, 'false');
 $t$);
 SELECT pg_temp.test('E01', $t$

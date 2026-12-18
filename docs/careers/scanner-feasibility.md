@@ -80,7 +80,7 @@ attachmentAV: EUR 49 per month, EUR 588 per year (reviewed 17 Dec 2026, deferred
 
 ### Spending controls
 
-Enforceable: maximum instances 1 (list-price ceiling about USD 76 per month if the instance were busy every second of the month — the hard upper bound even under abuse), authentication required (unauthenticated requests never start a container), request timeout, and upstream the application limits: unfinished uploads capped at 100, starts capped at 200 per hour, at most 5 scan attempts per document. Not enforceable: a Google budget alert only sends an email; it should still be set at USD 5.
+Enforceable: maximum instances 1 (about USD 76 per month at list price if that single instance were busy every second of the month. This is an approximate compute-only exposure scenario, not a hard account-wide financial ceiling: network, storage, logging and any other service on the same Google Cloud account are outside it, and a budget alert notifies but does not stop spending), authentication required (unauthenticated requests never start a container), request timeout, and upstream the application limits: unfinished uploads capped at 100, starts capped at 200 per hour, at most 5 scan attempts per document. Not enforceable: a Google budget alert only sends an email; it should still be set at USD 5.
 
 Supabase side: every inspection reads the CV from storage and sends it to the scanner. At 1,000 CVs of 1 MB that is 1–2 GB a month against 5 GB of included transfer on Free; at 1,000 CVs of 10 MB it is 10–20 GB and exceeds Free ([Supabase pricing](https://supabase.com/pricing), read 18 Dec 2026). Whether transfer between Storage and a function counts is not verified. Pro (250 GB) is already the recommendation before launch.
 
@@ -97,3 +97,7 @@ For legal review before production: Google Cloud data-processing terms and the t
 ## 6. Decision needed from Elias (nothing is provisioned until then)
 
 A Google Cloud account with billing for CAIRE BAUMANN TI MX, the region (`us-east4` proposed), and authorization to build and measure the container in Stage 4.2 with fictional PDFs. Expected cost USD 0 per month.
+
+## Decisions by Elias, 18 Dec 2026 (Stage 4.1 review)
+
+Accepted provisionally: the combined private PDF inspection and ClamAV service on Cloud Run; preferred region `us-east4` (Northern Virginia), subject to the final privacy review; initial configuration 1 vCPU, 2 GiB memory, minimum instances 0, maximum instances 1, concurrency 1; 3 GiB only if measured memory use justifies it. Kept as Stage 4.2 requirements: signature freshness, parser resource limits, scan-limit error handling, private service authentication, synthetic PDF compatibility testing and a measured cold start. Nothing is provisioned and no billing is authorized.
