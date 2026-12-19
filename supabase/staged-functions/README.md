@@ -1,4 +1,6 @@
-# Staged Edge Functions — NOT DEPLOYED
+# Staged Edge Functions
+
+**Stage 4.2B revision (19 Dec 2026): differs from the deployed version 1** (package `careers-edge-functions-stage-4.2a.zip`). Changes, not deployed: caller address from `cf-connecting-ip` only, refused when absent (`address.ts`); private scanner wired into `careers-housekeeping` (`google.ts`, `scanner.ts`, readiness wait); stricter answer checks. Hosted verification is required before activation. Scanner service: `services/careers-scanner/`.
 
 Source for the candidate-application backend (Stage 4.1). It lives outside `supabase/functions/` on purpose, so that
 nothing can deploy it by accident. Deployment needs Elias's explicit authorization (Stage 4.2) and then consists of:
@@ -21,7 +23,7 @@ verify_jwt = false   # internal endpoint: refuses every call without the CAREERS
 | `CAREERS_LIMIT_KEY` | careers-apply | Random 32+ characters; keys the hashes used as request-limit counters (no address is stored). |
 | `CAREERS_LIMITS` | careers-apply | Optional JSON overriding the default limits in `_shared/careers/config.ts`. |
 | `CAREERS_CRON_SECRET` | careers-housekeeping | Random 32+ characters, sent by the scheduler in the `x-careers-cron` header. |
-| `CAREERS_SCANNER_URL`, `CAREERS_SCANNER_AUDIENCE`, `CAREERS_SCANNER_SA_KEY` | careers-housekeeping | Private inspection service. Unset: no document is ever inspected or released (fail closed). |
+| `CAREERS_SCANNER_URL`, `CAREERS_SCANNER_AUDIENCE`, `CAREERS_SCANNER_SA_KEY` | careers-housekeeping | Private inspection service: its `https://….run.app` address, the same address as token audience, and the key of the invoke-only service account. Any of them unset or malformed: no document is ever inspected or released (fail closed). |
 
 Buckets (both private, 10 MB limit, `application/pdf` only): `careers-cv-quarantine`, `careers-cv`. No storage policy
 is created for either: only the service key, inside these functions, can read or write them.

@@ -1,0 +1,6 @@
+# Exact versions with checksums (pip --require-hashes). Python 3.13, linux x86-64. Verified against PyPI on 19 Dec 2026.
+# pikepdf bundles qpdf 12.4.2. lxml, Pillow and packaging are pikepdf's own dependencies; the service imports none of them directly.
+pikepdf==10.18.5 --hash=sha256:8c29fbae883f883e2d1e97550296a8108a525c3477f8930b252a50defdc01de7
+lxml==6.2.1 --hash=sha256:81307344fdc473cb0755f9162dde016dee27eb33de29066b87c35a2c4b6cc169
+pillow==13.0.0 --hash=sha256:5f56499c1a74d2b862beb0c33b8016f99d095858455df9d21583bbbc1c15b582
+packaging==26.4 --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2

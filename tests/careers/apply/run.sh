@@ -4,7 +4,8 @@
 # FICTIONAL data only. Never contacts the hosted project. Set TURNSTILE_LIVE=1 to also call Cloudflare's public test keys.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; REPO="$HERE/../../.."; D=/tmp/careers-sql; SECRET='local-test-secret-not-used-anywhere-else-0123456789'
-bash "$HERE/../bootstrap_local_db.sh" "$REPO/docs/careers/proposed-applications-migration-c.sql" >/dev/null 2>&1
+# Migration C is installed (in supabase/migrations) since 18 Dec 2026; the proposal file is applied only where it is not.
+if grep -lq careers_submit_application "$REPO"/supabase/migrations/*.sql; then bash "$HERE/../bootstrap_local_db.sh" >/dev/null 2>&1; else bash "$HERE/../bootstrap_local_db.sh" "$REPO/docs/careers/proposed-applications-migration-c.sql" >/dev/null 2>&1; fi
 psql -h $D -p 5499 -U postgres -q -f "$HERE/seed.sql" >/dev/null
 pkill -f 'postgrest /tmp/careers-sql' 2>/dev/null || true
 cat > $D/postgrest.conf <<C

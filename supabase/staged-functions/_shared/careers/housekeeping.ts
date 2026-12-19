@@ -63,9 +63,12 @@ export function inspectPendingDocuments(d: HouseDeps & DocDeps, batch = 5) {
     const since = new Date(d.nowMs() - 3 * 24 * 3600_000).toISOString();
     const docs = await d.db.select<{ id: string; storage_path: string; sha256: string; size_bytes: number; scan_attempts: number; inspection_status: string; scan_status: string }>('careers_application_documents',
       `select=id,storage_path,sha256,size_bytes,scan_attempts,inspection_status,scan_status&scan_status=in.(pending,clean)&inspection_status=neq.rejected&deleted_at=is.null&released_at=is.null&created_at=gt.${since}&scan_next_attempt_at=lte.${now}&or=(scan_locked_until.is.null,scan_locked_until.lt.${now})&order=scan_next_attempt_at.asc&limit=${batch}`);
+    // Nothing is attempted, and no attempt is counted, until the inspection service reports its engine loaded.
+    const started = d.nowMs();
+    if (docs.length && d.scanner.warm && !(await d.scanner.warm())) { d.log('scanner_not_ready', { waiting: docs.length }); return { processed: 0, failed: 0 }; }
     let processed = 0, failed = 0;
     for (const doc of docs) {
-      if (!(await alive())) break;
+      if (!(await alive()) || d.nowMs() - started > 85_000) break;   // the rest waits for the next run: the function has a hard time limit
       // Per-document lease with back-off, so a crash or a second worker cannot process the same file at the same time.
       const lease = new Date(d.nowMs() + 5 * 60_000).toISOString(), next = new Date(d.nowMs() + Math.min(240, 15 * 2 ** doc.scan_attempts) * 60_000).toISOString();
       if ((await d.db.update('careers_application_documents', `id=eq.${doc.id}&released_at=is.null&or=(scan_locked_until.is.null,scan_locked_until.lt.${now})`, { scan_locked_until: lease, scan_next_attempt_at: next })) !== 1) continue;
