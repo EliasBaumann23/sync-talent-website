@@ -3,6 +3,15 @@ import os, socket, struct, time
 from datetime import datetime, timezone
 
 CHUNK = 64 * 1024
+# The industry-standard harmless antivirus test string, kept in two pieces so that this source file is not itself
+# reported by an antivirus program. Used only for the self-test after signatures are loaded.
+TEST_STRING = b'X5O!P%@AP[4\\PZX54(P^)7CC)7}$' + b'EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*'
+HARMLESS = b'%PDF-1.4\n% self-test\n%%EOF\n'
+
+
+def self_test(sock_path: str, timeout: float = 5) -> bool:
+    """The loaded signatures really detect: the test string is reported as infected AND a harmless buffer as clean."""
+    return scan(sock_path, TEST_STRING, timeout)[0] == 'infected' and scan(sock_path, HARMLESS, timeout)[0] == 'clean'
 
 
 def _command(sock_path: str, command: bytes, timeout: float) -> str:

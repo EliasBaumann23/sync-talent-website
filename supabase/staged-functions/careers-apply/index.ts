@@ -1,5 +1,5 @@
 // STAGED (Stage 4.2B revision, NOT the deployed version 1). Public endpoint for candidate applications (no candidate accounts).
-import { trustedCallerAddress } from '../_shared/careers/address.ts';
+import { limitIdentity, trustedCallerAddress } from '../_shared/careers/address.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2.119.0';
 import { handleApply, MAX_BODY, type Deps } from '../_shared/careers/apply.ts';
 import { defaultLimits, defaults, type Config } from '../_shared/careers/config.ts';
@@ -41,6 +41,6 @@ Deno.serve(async (req) => {
   // Size is enforced while reading, not from the declared length.
   let body = ''; const reader = req.body?.getReader(); const decoder = new TextDecoder();
   if (reader) for (;;) { const { done, value } = await reader.read(); if (done) break; body += decoder.decode(value, { stream: true }); if (body.length > MAX_BODY) { await reader.cancel(); break; } }
-  const r = await handleApply({ method: req.method, contentType: req.headers.get('content-type'), body, ip }, deps);
+  const r = await handleApply({ method: req.method, contentType: req.headers.get('content-type'), body, ip, origin: limitIdentity(ip) }, deps);   // limits: per IPv4 address, per IPv6 /64 network
   return new Response(JSON.stringify(r.body), { status: r.status, headers });
 });

@@ -25,15 +25,26 @@ class Config:
     clamd = os.environ.get('SCANNER_CLAMD_BIN') or shutil.which('clamd') or '/usr/sbin/clamd'
     freshclam = os.environ.get('SCANNER_FRESHCLAM_BIN') or shutil.which('freshclam') or '/usr/bin/freshclam'
     max_signature_age_h = _int('SCANNER_MAX_SIGNATURE_AGE_HOURS', 48, 1, 48)        # can be tightened, never loosened
-    update_interval_s = _int('SCANNER_UPDATE_INTERVAL_MINUTES', 180, 30, 1440) * 60  # at most one update attempt per interval
-    update_timeout_s = _int('SCANNER_UPDATE_TIMEOUT_SECONDS', 45, 5, 120)
-    start_timeout_s = _int('SCANNER_ENGINE_START_TIMEOUT_SECONDS', 180, 10, 600)
-    inspect_timeout_s = _int('SCANNER_PDF_TIMEOUT_SECONDS', 20, 2, 60)
-    scan_timeout_s = _int('SCANNER_SCAN_TIMEOUT_SECONDS', 35, 2, 60)
-    ready_wait_s = _int('SCANNER_READY_WAIT_SECONDS', 45, 0, 55)
-    read_timeout_s = _int('SCANNER_READ_TIMEOUT_SECONDS', 15, 2, 30)
+    update_interval_s = _int('SCANNER_UPDATE_INTERVAL_MINUTES', 180, 30, 1440) * 60  # at most one update attempt per interval while signatures are usable
+    retry_unusable_s = _int('SCANNER_UNUSABLE_RETRY_MINUTES', 5, 1, 60) * 60         # ... and per this interval while they are not
+    # Time limits. Every default is also the MAXIMUM: configuration can shorten a step, never lengthen it past the
+    # request budgets below. Startup runs in the background, outside any request, and has its own limits.
+    startup_update_timeout_s = _int('SCANNER_STARTUP_UPDATE_TIMEOUT_SECONDS', 45, 5, 45)
+    start_timeout_s = _int('SCANNER_ENGINE_START_TIMEOUT_SECONDS', 180, 10, 180)
+    read_timeout_s = _int('SCANNER_READ_TIMEOUT_SECONDS', 8, 1, 8)                   # whole request body, not per read
+    post_ready_wait_s = _int('SCANNER_POST_READY_WAIT_SECONDS', 2, 0, 2)
+    inspect_timeout_s = _int('SCANNER_PDF_TIMEOUT_SECONDS', 12, 1, 12)               # wall clock; the child's own processor limit is 10 s
+    scan_timeout_s = _int('SCANNER_SCAN_TIMEOUT_SECONDS', 22, 2, 22)                 # clamd stops by itself after 20 s (MaxScanTime)
+    ready_wait_s = _int('SCANNER_READY_WAIT_SECONDS', 36, 0, 36)
+    update_timeout_s = _int('SCANNER_UPDATE_TIMEOUT_SECONDS', 12, 5, 12)             # update inside /readyz
+    reload_timeout_s = _int('SCANNER_RELOAD_TIMEOUT_SECONDS', 20, 5, 20)             # reload + verification inside /readyz
     update_enabled = os.environ.get('SCANNER_UPDATE_SIGNATURES', '1') != '0'
 
+
+# Request budgets (ATLAS-SCN-04). /v1/inspect: 8 read + 2 wait + 12 inspection + 22 scan = 44 <= 45. /readyz: either the
+# wait for a starting engine (36), or one update (12) + reload and verification (20) + self-test (about 2) = 34 <= 38.
+# Outside: the caller gives up after 50 s (inspect) and 40 s (readiness); the platform's request timeout is 60 s.
+REQUEST_BUDGET_S, READY_BUDGET_S = 45, 38
 
 # The inspection child gets an empty environment (plus the library path where the platform needs one to load qpdf).
 CHILD_ENV = {'PATH': '/usr/bin:/bin', **({'LD_LIBRARY_PATH': os.environ['LD_LIBRARY_PATH']} if os.environ.get('LD_LIBRARY_PATH') else {})}
@@ -50,7 +61,8 @@ class Engine:
     """Owns the private clamd process and the signature files."""
     def __init__(self, cfg=Config):
         self.cfg = cfg; self.sock = os.path.join(cfg.run_dir, 'clamd.sock'); self.proc = None
-        self.ready = threading.Event(); self.failed = False; self.lock = threading.Lock()
+        self.ready = threading.Event(); self.failed = False; self.busy = threading.Semaphore(1)     # one document, or one maintenance step, at a time
+        self.verified = None; self.last_reload_attempt = 0.0      # verified: the daily version that was loaded AND passed the self-test
         self.last_update_attempt = 0.0; self.last_update_ok = 0.0; self.update_attempts = 0; self.started_at = time.time()
 
     def _render(self, name: str) -> str:
@@ -69,14 +81,14 @@ class Engine:
             try: shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.unlink(path)
             except OSError: pass
 
-    def update_signatures(self, reason: str) -> bool:
+    def update_signatures(self, reason: str, timeout: float) -> bool:
         """One bounded freshclam run. Returns True when freshclam confirmed the files are current."""
         if not self.cfg.update_enabled: return False
         self.last_update_attempt = time.time(); self.update_attempts += 1; t = time.monotonic()
         before = clam.signature_files(self.cfg.db_dir)
         try:
             r = subprocess.run([self.cfg.freshclam, f'--config-file={self.freshclam_conf}', '--stdout', '--quiet'], stdin=subprocess.DEVNULL,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=self.cfg.update_timeout_s)
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout)
             ok = r.returncode == 0
         except (subprocess.TimeoutExpired, OSError): ok = False
         after = clam.signature_files(self.cfg.db_dir)
@@ -93,12 +105,15 @@ class Engine:
             try: os.unlink(self.sock)
             except OSError: pass
             self.freshclam_conf = self._render('freshclam.conf'); clamd_conf = self._render('clamd.conf')
-            self.update_signatures('startup')
+            self.update_signatures('startup', self.cfg.startup_update_timeout_s)
             t = time.monotonic()
             self.proc = subprocess.Popen([self.cfg.clamd, f'--config-file={clamd_conf}'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             while time.monotonic() - t < self.cfg.start_timeout_s:
                 if self.proc.poll() is not None: break
                 if os.path.exists(self.sock) and clam.ping(self.sock):
+                    # "Running" is not enough: the engine counts as started only once the loaded signatures are the
+                    # ones on disk and really detect. Whether they are also recent enough is decided per request.
+                    if not self.verify_loaded(max(5.0, self.cfg.start_timeout_s - (time.monotonic() - t))): break
                     log('engine_ready', seconds=round(time.monotonic() - t, 1), since_process_start=round(time.time() - self.started_at, 1)); self.ready.set(); return
                 time.sleep(0.25)
             log('engine_failed', exited=self.proc.poll() is not None)
@@ -108,18 +123,38 @@ class Engine:
     def alive(self) -> bool:
         return self.ready.is_set() and self.proc is not None and self.proc.poll() is None
 
-    def refresh_if_due(self) -> None:
-        """Long-lived instance: at most one update attempt per interval; a changed file is loaded before the next scan."""
-        if not self.cfg.update_enabled or time.time() - self.last_update_attempt < self.cfg.update_interval_s: return
-        before = clam.signature_files(self.cfg.db_dir)
-        self.update_signatures('interval')
-        after = clam.signature_files(self.cfg.db_dir)
-        if after and after != before and clam.reload(self.sock):
-            t = time.monotonic()
-            while time.monotonic() - t < 90:
-                now = clam.loaded(self.sock)
-                if now and now[1] == after['daily'][0]: break
-                time.sleep(0.5)
+    def verify_loaded(self, timeout: float) -> bool:
+        """Waits until clamd answers again, reports the daily version that is on disk, and passes the self-test with it.
+        Only then is that version recorded as verified. A reload that was merely requested proves nothing."""
+        t = time.monotonic()
+        while time.monotonic() - t < timeout:
+            if self.proc is None or self.proc.poll() is not None: return False
+            files = clam.signature_files(self.cfg.db_dir); now = clam.loaded(self.sock)
+            if files and now and now[1] == files['daily'][0] and clam.ping(self.sock):
+                ok = clam.self_test(self.sock)
+                again = clam.loaded(self.sock)                      # nothing changed underneath the self-test
+                ok = ok and again is not None and again[1] == now[1]
+                self.verified = now[1] if ok else None
+                log('signatures_verified', ok=ok, daily=now[1], seconds=round(time.monotonic() - t, 1))
+                return ok
+            time.sleep(0.25)
+        log('signatures_verified', ok=False, daily=None, seconds=round(time.monotonic() - t, 1))
+        return False
+
+    def maintain(self, deadline: float) -> None:
+        """Called from /readyz only, never while a document is processed, and only for steps that still fit before the
+        deadline: at most one update attempt per interval, then a reload with verification when the files on disk are
+        not the verified loaded ones."""
+        sig = self.signatures()
+        due = time.time() - self.last_update_attempt >= (self.cfg.update_interval_s if sig['usable'] else self.cfg.retry_unusable_s)
+        if self.cfg.update_enabled and due and deadline - time.monotonic() >= self.cfg.update_timeout_s + self.cfg.reload_timeout_s + 3:
+            self.update_signatures('interval' if sig['usable'] else 'unusable', self.cfg.update_timeout_s)
+        files = clam.signature_files(self.cfg.db_dir); now = clam.loaded(self.sock)
+        if not files or not now or (now[1] == files['daily'][0] and self.verified == now[1]): return
+        if deadline - time.monotonic() < self.cfg.reload_timeout_s + 3 or time.time() - self.last_reload_attempt < 60: return
+        self.last_reload_attempt = time.time()
+        if now[1] != files['daily'][0] and not clam.reload(self.sock): return
+        self.verify_loaded(self.cfg.reload_timeout_s)
 
     def signatures(self) -> dict:
         """State of the signatures clamd has actually loaded. 'usable' is False when anything is missing, inconsistent or too old."""
@@ -130,6 +165,7 @@ class Engine:
         info = {'version': version, 'built_at': datetime.fromtimestamp(built, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), 'age_hours': age_h,
                 'main': files['main'][0], 'bytecode': files['bytecode'][0], 'engine': now[0]}
         if now[1] != version: return {**info, 'usable': False, 'code': 'signatures_not_loaded'}     # files on disk differ from what clamd uses
+        if self.verified != version: return {**info, 'usable': False, 'code': 'signatures_not_verified'}   # loaded, but the self-test has not passed for this version
         if built > time.time() + 3600: return {**info, 'usable': False, 'code': 'signatures_invalid'}
         if age_h > self.cfg.max_signature_age_h: return {**info, 'usable': False, 'code': 'signatures_stale'}
         return {**info, 'usable': True}
@@ -158,14 +194,16 @@ def inspect_pdf(data: bytes, timeout: int) -> tuple[str, list[str]]:
     return 'error', ['inspection_failed']
 
 
-def process(engine: Engine, data: bytes, request_id: str, document_id: str, sha: str) -> dict:
+def process(engine: Engine, data: bytes, request_id: str, document_id: str, sha: str, deadline: float) -> dict:
+    """Both checks, each limited by its own maximum AND by what is left of the request budget (the scan keeps its share)."""
     cfg = engine.cfg; t0 = time.monotonic()
-    pdf_result, reasons = inspect_pdf(data, cfg.inspect_timeout_s); t1 = time.monotonic()
+    pdf_time = min(cfg.inspect_timeout_s, deadline - t0 - cfg.scan_timeout_s)
+    pdf_result, reasons = inspect_pdf(data, pdf_time) if pdf_time >= 1 else ('error', ['inspection_timeout']); t1 = time.monotonic()
     scan_result, detail, sig = 'error', 'engine_unavailable', {'usable': False, 'code': 'signatures_unavailable'}
     if engine.alive():
-        engine.refresh_if_due()
         sig = engine.signatures()
-        scan_result, detail = clam.scan(engine.sock, data, cfg.scan_timeout_s)
+        scan_time = min(cfg.scan_timeout_s, deadline - time.monotonic() - 0.5)
+        scan_result, detail = clam.scan(engine.sock, data, scan_time) if scan_time >= 1 else ('error', 'scan_timeout')
         after = engine.signatures()
         if after.get('version') != sig.get('version'): scan_result, detail = 'error', 'signatures_changed'
         # "clean" counts only with current, consistent signatures. A detection stands whatever their age.
@@ -196,8 +234,20 @@ def _pdf_engine() -> str:
 PDF_ENGINE = _pdf_engine()
 
 
+def read_body(conn, rfile, length: int, seconds: float) -> bytes:
+    """The whole body within one total time limit (a slow sender cannot stretch it read by read)."""
+    end = time.monotonic() + seconds; buf = bytearray()
+    while len(buf) < length:
+        left = end - time.monotonic()
+        if left <= 0: raise TimeoutError
+        conn.settimeout(left); part = rfile.read1(min(65536, length - len(buf)))
+        if not part: break
+        buf += part
+    return bytes(buf)
+
+
 def make_handler(engine: Engine):
-    busy = threading.Semaphore(1)      # one document at a time, whatever the platform's concurrency setting
+    busy = engine.busy                 # one document at a time, whatever the platform's concurrency setting
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'; server_version = 'scanner'; sys_version = ''
@@ -214,14 +264,29 @@ def make_handler(engine: Engine):
         def do_GET(self):
             path = self.path.split('?', 1)[0]
             if path == '/readyz':
-                # Held open while the engine loads: under request-based billing the processor is only available during a request.
+                # Ready means: engine loaded AND signatures loaded, verified by the self-test, and recent enough.
+                # Held open while the engine loads or signatures are refreshed: under request-based billing the
+                # processor is only available during a request. Always answers within READY_BUDGET_S.
+                deadline = time.monotonic() + READY_BUDGET_S
                 engine.ready.wait(0 if engine.failed else engine.cfg.ready_wait_s)
-                if engine.alive(): return self._send(200, {'ready': True, 'signatures': {k: v for k, v in engine.signatures().items() if k in ('version', 'age_hours', 'usable')}})
-                return self._send(503, {'ready': False, 'error': 'engine_failed' if engine.failed else 'warming'})
+                if not engine.alive():
+                    self._send(503, {'ready': False, 'error': 'engine_failed' if engine.failed or engine.ready.is_set() else 'warming', 'retryable': True})
+                    if engine.ready.is_set(): os._exit(70)        # the daemon died: let the platform replace this instance
+                    return
+                if busy.acquire(blocking=False):
+                    try: engine.maintain(deadline)
+                    except Exception as e: log('maintenance_failed', kind=type(e).__name__)
+                    finally: busy.release()
+                sig = engine.signatures()
+                if sig['usable']: return self._send(200, {'ready': True, 'signatures': {k: sig[k] for k in ('version', 'built_at', 'age_hours')}})
+                log('not_ready', code=sig['code'], signatures=sig.get('version'), signature_age_hours=sig.get('age_hours'))
+                self._send(503, {'ready': False, 'error': sig['code'], 'retryable': True})
+                if engine.ready.is_set() and not engine.alive(): os._exit(70)
+                return
             self._send(404, {'error': 'not_found'})
 
         def do_POST(self):
-            self.connection.settimeout(engine.cfg.read_timeout_s)
+            deadline = time.monotonic() + REQUEST_BUDGET_S; self.connection.settimeout(engine.cfg.read_timeout_s)
             if self.path != '/v1/inspect': return self._send(404, {'error': 'not_found'}, close=True)
             h = self.headers
             request_id, document_id, sha = (h.get('X-Request-Id') or '').lower(), (h.get('X-Document-Id') or '').lower(), (h.get('X-Content-Sha256') or '').lower()
@@ -235,14 +300,20 @@ def make_handler(engine: Engine):
             if not busy.acquire(blocking=False): return self._send(429, {'error': 'busy', 'retryable': True}, close=True)
             try:
                 if engine.failed: return self._send(503, {'error': 'engine_failed', 'retryable': True}, close=True)
-                if not engine.ready.wait(engine.cfg.ready_wait_s): return self._send(503, {'error': 'warming', 'retryable': True}, close=True)
-                try: data = self.rfile.read(int(length))
+                if not engine.ready.wait(engine.cfg.post_ready_wait_s): return self._send(503, {'error': 'warming', 'retryable': True}, close=True)
+                # Signatures known to be unusable: no verdict of any kind, and the document is not even read. The
+                # caller keeps it in quarantine without counting an attempt; /readyz repairs the signatures.
+                sig = engine.signatures()
+                if not sig['usable'] and engine.alive():
+                    log('refused', request_id=request_id, document_id=document_id, code=sig['code'])
+                    return self._send(503, {'error': sig['code'], 'retryable': True}, close=True)
+                try: data = read_body(self.connection, self.rfile, int(length), engine.cfg.read_timeout_s)
                 except OSError: return self._send(408, {'error': 'read_timeout', 'retryable': True}, close=True)
                 if len(data) != int(length): return self._send(400, {'error': 'incomplete_body', 'retryable': True}, close=True)
                 if hashlib.sha256(data).hexdigest() != sha:
                     log('refused', request_id=request_id, document_id=document_id, code='checksum_mismatch', size_bytes=len(data))
                     return self._send(422, {'error': 'checksum_mismatch'})
-                self._send(200, process(engine, data, request_id, document_id, sha))
+                self._send(200, process(engine, data, request_id, document_id, sha, deadline))
             except Exception as e:
                 log('request_failed', request_id=request_id, document_id=document_id, kind=type(e).__name__)
                 try: self._send(500, {'error': 'internal', 'retryable': True}, close=True)

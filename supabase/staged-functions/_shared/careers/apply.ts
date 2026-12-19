@@ -5,7 +5,7 @@ import { hmacHex, sha256Hex, type BotResult, type Db, type Log, type Store } fro
 import { basicPdfCheck, sanitizeFilename, validateFields } from './validation.ts';
 
 export interface Deps { db: Db; store: Store; verifyBot(token: unknown, ip: string | null): Promise<BotResult>; cfg: Config; log: Log; randomToken(): string; today(): string }
-export interface ApplyRequest { method: string; contentType: string | null; body: string; ip: string | null }
+export interface ApplyRequest { method: string; contentType: string | null; body: string; ip: string | null; origin?: string }   // origin: what limits are counted against (defaults to ip)
 export type Code = 'invalid' | 'closed' | 'disabled' | 'busy' | 'rate_limited' | 'bot_check_failed' | 'temporary' | 'notice_unavailable' | 'notice_changed'
   | 'consent_required' | 'attempt_unknown' | 'attempt_expired' | 'conflict' | 'cv_missing' | 'cv_invalid';
 export interface ApplyResponse { status: number; body: Record<string, unknown> }
@@ -40,7 +40,7 @@ async function currentNotice(d: Deps, language: string) {
 }
 
 export async function handleApply(req: ApplyRequest, d: Deps): Promise<ApplyResponse> {
-  const origin = req.ip ?? 'unknown';   // callers without a usable address share one strict bucket
+  const origin = req.origin ?? req.ip ?? 'unknown';   // callers without a usable address share one strict bucket
   if (req.method !== 'POST') return { status: 405, body: { ok: false, code: 'invalid' } };
   if (!(req.contentType ?? '').toLowerCase().startsWith('application/json') || req.body.length > MAX_BODY) return invalid(d, origin);
   let p: Record<string, unknown>;

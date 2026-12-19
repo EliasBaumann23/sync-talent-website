@@ -8,6 +8,7 @@ OUT_DIR/allowed   harmless features that must NOT be rejected (regression guard 
 OUT_DIR/malware   the industry-standard harmless antivirus test string (EICAR), in several wrappings
 Chromium-based exports are added when Playwright is available; otherwise they are skipped and reported."""
 import io, os, random, sys, zlib
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pikepdf
 from pikepdf import Array, Dictionary, Name, Stream, String
 from PIL import Image, ImageDraw
@@ -205,6 +206,9 @@ open(P('bad', 'malformed--random-bytes-after-header.pdf'), 'wb').write(b'%PDF-1.
 open(P('bad', 'malformed--broken-cross-reference.pdf'), 'wb').write(good.replace(b'startxref', b'startxrfe'))
 open(P('bad', 'too_large--10mb-plus-one-byte.pdf'), 'wb').write(good + b'\n%' + b'x' * (10_485_761 - len(good) - 2))
 assert os.path.getsize(P('bad', 'too_large--10mb-plus-one-byte.pdf')) == 10_485_761
+
+# ---------------------------------------------------------------- review corrections (policy 1.1.0): actions that open by themselves, image size accounting
+import fixtures_rev1; fixtures_rev1.build(out)
 
 # ---------------------------------------------------------------- harmless antivirus test string (EICAR)
 EICAR = b'X5O!P%@AP[4\\PZX54(P^)7CC)7}$' + b'EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*'

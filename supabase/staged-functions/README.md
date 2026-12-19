@@ -23,7 +23,7 @@ verify_jwt = false   # internal endpoint: refuses every call without the CAREERS
 | `CAREERS_LIMIT_KEY` | careers-apply | Random 32+ characters; keys the hashes used as request-limit counters (no address is stored). |
 | `CAREERS_LIMITS` | careers-apply | Optional JSON overriding the default limits in `_shared/careers/config.ts`. |
 | `CAREERS_CRON_SECRET` | careers-housekeeping | Random 32+ characters, sent by the scheduler in the `x-careers-cron` header. |
-| `CAREERS_SCANNER_URL`, `CAREERS_SCANNER_AUDIENCE`, `CAREERS_SCANNER_SA_KEY` | careers-housekeeping | Private inspection service: its `https://….run.app` address, the same address as token audience, and the key of the invoke-only service account. Any of them unset or malformed: no document is ever inspected or released (fail closed). |
+| `CAREERS_SCANNER_URL`, `CAREERS_SCANNER_AUDIENCE`, `CAREERS_SCANNER_SA_KEY` | careers-housekeeping | Private inspection service: its `https://….run.app` address, the same address as token audience, and the key of the invoke-only service account (base64 of the key file, or its JSON; imported from a file, never typed on a command line — see `services/careers-scanner/README.md`). Any of them unset or malformed: no document is ever inspected or released (fail closed). |
 
 Buckets (both private, 10 MB limit, `application/pdf` only): `careers-cv-quarantine`, `careers-cv`. No storage policy
 is created for either: only the service key, inside these functions, can read or write them.

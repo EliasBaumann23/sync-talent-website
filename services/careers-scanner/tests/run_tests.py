@@ -27,7 +27,7 @@ def read(d, f): return open(os.path.join(corpus, d, f), 'rb').read()
 # ------------------------------------------------------------------ Part A: PDF policy, real engine
 t = time.monotonic(); wrong = []; slowest = (0, '')
 for f in files('ok') + files('allowed'):
-    d = 'ok' if f in files('ok') else 'allowed'; a = time.monotonic(); r = srv.inspect_pdf(read(d, f), 20); s = time.monotonic() - a
+    d = 'ok' if f in files('ok') else 'allowed'; a = time.monotonic(); r = srv.inspect_pdf(read(d, f), 12); s = time.monotonic() - a
     if s > slowest[0]: slowest = (round(s, 3), f)
     if r != ('passed', []): wrong.append(f'{f}: {r}')
 n_ok, n_allowed = len(files('ok')), len(files('allowed'))
@@ -36,7 +36,7 @@ check(f'A2 [real qpdf] {n_allowed} harmless features are not blocked (destinatio
 measures['pdf_inspection_seconds_total_ok'] = round(time.monotonic() - t, 2); measures['pdf_inspection_slowest'] = slowest
 wrong = []; groups = {}
 for f in files('bad'):
-    expected = f.split('--')[0]; a = time.monotonic(); r = srv.inspect_pdf(read('bad', f), 20); groups.setdefault(expected, []).append(round(time.monotonic() - a, 2))
+    expected = f.split('--')[0]; a = time.monotonic(); r = srv.inspect_pdf(read('bad', f), 12); groups.setdefault(expected, []).append(round(time.monotonic() - a, 2))
     if r[0] != 'rejected' or expected not in r[1]: wrong.append(f'{f}: {r}')
 check(f'A3 [real qpdf] {len(files("bad"))} prohibited or uninspectable documents are rejected with the expected reason ({", ".join(sorted(groups))})', not wrong, '; '.join(wrong))
 measures['pdf_rejection_seconds_by_reason'] = {k: max(v) for k, v in groups.items()}
@@ -92,7 +92,7 @@ def rss(pid, key='VmRSS'):
 
 
 # ------------------------------------------------------------------ Part B: the real service, real ClamAV, real signatures
-svc = start({'SCANNER_UPDATE_SIGNATURES': '1', 'SCANNER_READY_WAIT_SECONDS': '45'})
+svc = start({'SCANNER_UPDATE_SIGNATURES': '1', 'SCANNER_READY_WAIT_SECONDS': '36'})
 check('B1 [real ClamAV] the service starts, updates and loads signatures, and reports ready', 'ready_seconds' in svc, open(svc['log']).read()[-600:])
 if 'ready_seconds' not in svc: sys.exit(1)
 clamd_pid = children(svc['proc'].pid)[0]; lines = [json.loads(l) for l in open(svc['log']) if l.startswith('{')]
@@ -153,15 +153,15 @@ empty = tempfile.mkdtemp(prefix='scn-empty-'); svc = start({}, db=empty); s, b, 
 check('C3 [real ClamAV] signatures missing: the engine does not start and nothing is scanned (503, retryable)', (s, b) == (503, {'error': 'engine_failed', 'retryable': True}), f'{s} {b}'); stop(svc)
 age = sig['age_hours'] if sig else 0
 if age > 1.05:
-    svc = start({'SCANNER_MAX_SIGNATURE_AGE_HOURS': '1'}); s, b, _, _ = inspect(svc, data); s2, b2, _, _ = inspect(svc, read('malware', 'eicar-plain.pdf'))
-    check(f'C4 [real ClamAV] signatures older than the allowed age (real signatures {age} h old, limit set to 1 h for this test): a clean result is reported as ERROR "signatures_stale"; a detection still blocks',
-          s == 200 and b['malware_scan'] .get('code') == 'signatures_stale' and b['malware_scan']['result'] == 'error' and b['retryable'] and b2['malware_scan']['result'] == 'infected', json.dumps(b)[:300]); stop(svc)
+    svc = start({'SCANNER_MAX_SIGNATURE_AGE_HOURS': '1'}, wait=False); time.sleep(1); rs, rb = call(svc, 'GET', '/readyz', timeout=60); s, b, _, _ = inspect(svc, data); s2, b2, _, _ = inspect(svc, read('malware', 'eicar-plain.pdf'))
+    check(f'C4 [real ClamAV] signatures older than the allowed age (real signatures {age} h old, limit set to 1 h for this test): the service is NOT ready and gives no verdict at all (503 "signatures_stale", retryable)',
+          (rs, rb.get('error')) == (503, 'signatures_stale') and (s, b) == (503, {'error': 'signatures_stale', 'retryable': True}) and (s2, b2) == (s, b) and '"event":"inspected"' not in open(svc['log']).read(), f'{rs} {rb} {s} {b}'); stop(svc)
 else: results.append({'name': 'C4 stale signatures', 'ok': None, 'detail': 'NOT EXECUTED: today\'s signatures are under one hour old'}); print('NOT EXECUTED  C4 stale signatures')
 # signature files on disk differ from what the daemon loaded
 shadow = tempfile.mkdtemp(prefix='scn-db-'); [shutil.copy(os.path.join(sigdir, f), shadow) for f in os.listdir(sigdir)]
 svc = start({}, db=shadow); dn = 'daily.cld' if os.path.exists(os.path.join(shadow, 'daily.cld')) else 'daily.cvd'; raw = open(os.path.join(shadow, dn), 'rb').read(); head = raw[:512].split(b':'); head[2] = str(int(head[2]) + 1).encode()
 open(os.path.join(shadow, dn), 'wb').write((b':'.join(head))[:512].ljust(512) + raw[512:]); s, b, _, _ = inspect(svc, data)
-check('C5 [real ClamAV] signature files changed without being loaded: clean is reported as ERROR "signatures_not_loaded"', s == 200 and b['malware_scan'].get('code') == 'signatures_not_loaded' and b['malware_scan']['result'] == 'error', json.dumps(b)[:300]); stop(svc)
+check('C5 [real ClamAV] signature files changed without being loaded: no verdict (503 "signatures_not_loaded", retryable)', (s, b) == (503, {'error': 'signatures_not_loaded', 'retryable': True}), json.dumps(b)[:300]); stop(svc)
 # clamd stand-ins: silent, refusing, and limit reached
 def fake(answer):
     path = os.path.join(tempfile.mkdtemp(prefix='scn-fake-'), 's'); s = socket.socket(socket.AF_UNIX); s.bind(path); s.listen(2)

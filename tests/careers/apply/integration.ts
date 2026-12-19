@@ -262,8 +262,12 @@ await check('B05 too many unfinished uploads: further attempts are refused until
 });
 // ---------- Document release foundation (inspection service MOCKED, file store MOCKED, database real) ----------
 const scanner = (make: (req: InspectionRequest) => unknown): Scanner => ({ inspect: async (req) => make(req) });
+// A stand-in answer in the reviewed contract (policy 1.1.0): reasons, signature build time and the retryable flag are consistent with the two results.
+const sigs = (ageHours = 3, version = '28214') => ({ version, built_at: new Date(Date.now() - ageHours * 3600_000).toISOString(), age_hours: ageHours });
 const answer = (req: InspectionRequest, pi = 'passed', ms = 'clean', over: Record<string, unknown> = {}) => ({ request_id: req.request_id, document_id: req.document_id, sha256: req.sha256, size_bytes: req.size_bytes, processed_at: new Date().toISOString(),
-  pdf_inspection: { result: pi, engine: 'pdf-structure/qpdf-test' }, malware_scan: { result: ms, engine: 'clamav-test', signatures: { version: '28214', age_hours: 3 } }, ...over });
+  policy_version: '1.1.0', retryable: pi === 'error' || ms === 'error',
+  pdf_inspection: { result: pi, engine: 'sync-pdf-policy/1.1.0 qpdf-test', reasons: pi === 'rejected' ? ['javascript'] : pi === 'error' ? ['inspection_failed'] : [] },
+  malware_scan: { result: ms, engine: 'clamav-test', ...(ms === 'error' ? { code: 'scan_failed' } : {}), signatures: sigs() }, ...over });
 const docDeps = (s: Scanner | null) => ({ db, store, scanner: s, quarantineBucket: cfg.quarantineBucket, releasedBucket: cfg.releasedBucket, maxBytes: cfg.maxBytes, log: () => {}, uuid: () => randomUUID() });
 async function submitted(text: string) {
   const a = await begin('fictional-open', base, pdf(text)); const r = await fin(a);
@@ -507,8 +511,8 @@ const hdr = (h: Record<string, string>) => (n: string) => h[n] ?? null;
 
 await check('S01 caller address: only a valid platform header counts; missing, malformed or spoofed values give no address (request refused)', async () => {
   eq(trustedCallerAddress(hdr({ 'cf-connecting-ip': '203.0.113.7' })), '203.0.113.7', 'IPv4');
-  eq(trustedCallerAddress(hdr({ 'cf-connecting-ip': ' 2001:DB8::1 ' })), '2001:db8::1', 'IPv6, trimmed and lower-cased');
-  eq(trustedCallerAddress(hdr({ 'cf-connecting-ip': '::ffff:203.0.113.7' })), '::ffff:203.0.113.7', 'IPv4-mapped');
+  eq(trustedCallerAddress(hdr({ 'cf-connecting-ip': ' 2001:DB8::1 ' })), '2001:db8:0:0:0:0:0:1', 'IPv6, trimmed, lower-cased, one canonical spelling');
+  eq(trustedCallerAddress(hdr({ 'cf-connecting-ip': '::ffff:203.0.113.7' })), '203.0.113.7', 'IPv4-mapped is the IPv4 address');
   eq(trustedCallerAddress(hdr({ 'cf-connecting-ip': '203.0.113.7', 'x-forwarded-for': '198.51.100.9, 192.0.2.1' })), '203.0.113.7', 'x-forwarded-for is ignored when the platform header is present');
   const none: Array<[string, Record<string, string>]> = [['no header at all', {}], ['only x-forwarded-for (single)', { 'x-forwarded-for': '198.51.100.9' }], ['only x-forwarded-for (several)', { 'x-forwarded-for': '198.51.100.9, 192.0.2.1' }],
     ['only x-real-ip', { 'x-real-ip': '198.51.100.9' }], ['empty', { 'cf-connecting-ip': '' }], ['blank', { 'cf-connecting-ip': '   ' }], ['a list', { 'cf-connecting-ip': '203.0.113.7, 198.51.100.9' }], ['octet out of range', { 'cf-connecting-ip': '203.0.113.700' }],
@@ -554,12 +558,12 @@ await check('S03 [mock scanner] an answer that is old, post-dated, undated or wi
     ['answer produced an hour ago (replayed)', scanner((q) => answer(q, 'passed', 'clean', { processed_at: new Date(Date.now() - 3600_000).toISOString() })), 'pending|failed'],
     ['answer dated in the future', scanner((q) => answer(q, 'passed', 'clean', { processed_at: new Date(Date.now() + 3600_000).toISOString() })), 'pending|failed'],
     ['no timestamp', scanner((q) => answer(q, 'passed', 'clean', { processed_at: undefined })), 'pending|failed'], ['unreadable timestamp', scanner((q) => answer(q, 'passed', 'clean', { processed_at: 'yesterday' })), 'pending|failed'],
-    ['signature version missing', scanner((q) => answer(q, 'passed', 'clean', { malware_scan: { result: 'clean', engine: 'ClamAV/1.5.5', signatures: { age_hours: 2 } } })), 'passed|failed'],
-    ['signature version not a version', scanner((q) => answer(q, 'passed', 'clean', { malware_scan: { result: 'clean', engine: 'ClamAV/1.5.5', signatures: { version: 'x'.repeat(60), age_hours: 2 } } })), 'passed|failed'],
-    ['negative signature age', scanner((q) => answer(q, 'passed', 'clean', { malware_scan: { result: 'clean', engine: 'ClamAV/1.5.5', signatures: { version: '28215', age_hours: -1 } } })), 'passed|failed'],
-    ['signatures 48.5 hours old', scanner((q) => answer(q, 'passed', 'clean', { malware_scan: { result: 'clean', engine: 'ClamAV/1.5.5', signatures: { version: '28215', age_hours: 48.5 } } })), 'passed|failed']];
+    ['signature version missing', scanner((q) => answer(q, 'passed', 'clean', { malware_scan: { result: 'clean', engine: 'ClamAV/1.5.5', signatures: { built_at: sigs(2).built_at, age_hours: 2 } } })), 'passed|failed'],
+    ['signature version not a version', scanner((q) => answer(q, 'passed', 'clean', { malware_scan: { result: 'clean', engine: 'ClamAV/1.5.5', signatures: { ...sigs(2), version: 'x'.repeat(60) } } })), 'passed|failed'],
+    ['negative signature age', scanner((q) => answer(q, 'passed', 'clean', { malware_scan: { result: 'clean', engine: 'ClamAV/1.5.5', signatures: { ...sigs(2), age_hours: -1 } } })), 'passed|failed'],
+    ['signatures 48.5 hours old', scanner((q) => answer(q, 'passed', 'clean', { malware_scan: { result: 'clean', engine: 'ClamAV/1.5.5', signatures: sigs(48.5, '28215') } })), 'passed|failed']];
   for (const [name, s, expected] of variants) { const d = await submitted(`S03 ${name}`); eq([await processDocument(docDeps(s), d), state(d.id).split('|').slice(0, 4).join('|'), inBuckets(d.storage_path)], ['retry', `${expected}|careers-cv-quarantine|f`, [true, false]], name); }
-  const ok = await submitted('S03 exactly 48 h'); eq(await processDocument(docDeps(scanner((q) => answer(q, 'passed', 'clean', { malware_scan: { result: 'clean', engine: 'ClamAV/1.5.5', signatures: { version: '28215', age_hours: 48 } } }))), ok), 'released', '48 hours is still accepted');
+  const ok = await submitted('S03 just under 48 h'); eq(await processDocument(docDeps(scanner((q) => answer(q, 'passed', 'clean', { malware_scan: { result: 'clean', engine: 'ClamAV/1.5.5', signatures: sigs(47.9, '28215') } }))), ok), 'released', '47.9 hours is still accepted');
 });
 
 await check('S04 [mock transport] the call carries bytes, checksum and two opaque identifiers only; refused, unauthenticated, slow or cold services release nothing and consume no extra attempt', async () => {
@@ -570,7 +574,10 @@ await check('S04 [mock transport] the call carries bytes, checksum and two opaqu
   }) as typeof fetch;
   const reply = (h: Record<string, string>) => answer({ request_id: h['X-Request-Id']!, document_id: h['X-Document-Id']!, sha256: h['X-Content-Sha256']!, size_bytes: d.size_bytes, bytes: new Uint8Array() });
   for (const [name, status] of [['platform refuses the caller (unauthenticated)', 401], ['platform refuses the caller (not permitted)', 403], ['service busy', 429], ['service warming up', 503], ['service error', 500]] as Array<[string, number]>) {
-    const x = await submitted(`S04 ${name}`); eq([await processDocument(docDeps(httpScanner(AUD, async () => 'tok', transport(status, () => ({ error: 'x' })))), x), state(x.id), inBuckets(x.storage_path)], ['retry', 'pending|failed|careers-cv-quarantine|f|scanner_error', [true, false]], name);
+    // 429 and 503 are the service saying it cannot work right now (busy, loading, signatures unusable): nothing is recorded and no attempt is counted.
+    const own = status === 429 || status === 503;
+    const x = await submitted(`S04 ${name}`); eq([await processDocument(docDeps(httpScanner(AUD, async () => 'tok', transport(status, () => ({ error: 'x' })))), x), state(x.id), inBuckets(x.storage_path)],
+      [own ? 'deferred' : 'retry', own ? 'pending|pending|careers-cv-quarantine|f|-' : 'pending|failed|careers-cv-quarantine|f|scanner_error', [true, false]], name);
   }
   const noToken = await submitted('S04 no token'); let reached = 0;
   eq([await processDocument(docDeps(httpScanner(AUD, async () => { throw new Error('scanner_auth_unavailable'); }, (async () => { reached += 1; return new Response('{}'); }) as typeof fetch)), noToken), state(noToken.id), reached], ['retry', 'pending|failed|careers-cv-quarantine|f|scanner_error', 0], 'no identity token: the document is never sent');
@@ -605,7 +612,7 @@ if (REAL && CORPUS && existsSync(CORPUS)) {
     for (const f of ['ok/rl-photo-jpeg.pdf', 'ok/scan-gray-jpeg-3p.pdf', 'ok/chromium-a4.pdf', 'ok/near-limit-10mb.pdf']) {
       const d = await submitFile(f); eq([await processDocument(docDeps(real), d), state(d.id), inBuckets(d.storage_path)], ['released', 'passed|clean|careers-cv|t|-', [false, true]], f);
       const out = store.objects.get(`careers-cv/${d.storage_path}`)!; eq([out.length, Buffer.compare(Buffer.from(out), Buffer.from(d.bytes))], [d.size_bytes, 0], `${f} released bytes are the submitted bytes`);
-      const e = engines(d.id); if (!/^sync-pdf-policy\/1\.0\.0 qpdf\/[\d.]+ pikepdf\/[\d.]+ \|\| ClamAV\/[\d.]+\/\d+ \|\| t \|\| t$/.test(e)) throw new Error(`${f}: recorded engines "${e}"`);
+      const e = engines(d.id); if (!/^sync-pdf-policy\/1\.1\.0 qpdf\/[\d.]+ pikepdf\/[\d.]+ \|\| ClamAV\/[\d.]+\/\d+ \|\| t \|\| t$/.test(e)) throw new Error(`${f}: recorded engines "${e}"`);
     }
   });
   await check('S06 [REAL scanner] prohibited content, the antivirus test string, and bytes changed after submission stay in quarantine; the application itself is kept', async () => {
