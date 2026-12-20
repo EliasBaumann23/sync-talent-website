@@ -30,3 +30,8 @@ is created for either: only the service key, inside these functions, can read or
 
 Everything in `_shared/careers` is plain TypeScript with injected dependencies, so the same code runs in the isolated
 tests (`tests/careers/apply/run.sh`) against the local database with a mocked file store, bot check and scanner.
+
+**Requires Migration D** (`docs/careers/proposed-applications-migration-d.sql`, proposal, not installed): this revision
+submits the two positive results only as the pair of one inspection, compares the database's answer with that
+inspection's verdict before releasing, and inspects a stored pair again after 24 hours. The isolated tests apply
+Migration D from `docs/careers` until it is installed.

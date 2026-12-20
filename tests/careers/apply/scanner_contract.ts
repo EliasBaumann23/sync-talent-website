@@ -61,13 +61,13 @@ await check('C05 [MOCK transport] the answer is read up to 16,384 bytes and no f
 });
 
 // ---- stand-ins for the database and file store
-function world(docs: Array<Partial<S.PendingDoc> & { id: string }>) {
+function world(docs: Array<Partial<S.PendingDoc> & { id: string }>, opt: { answer?: J; refuseRelease?: boolean } = {}) {
   const rpc: string[] = [], updates: string[] = [], objects = new Map<string, Uint8Array>(docs.map((d) => [`careers-cv-quarantine/${d.storage_path}`, bytes]));
   const db: Db = {
     async rpc<T>(name: string, args: Record<string, unknown>) { rpc.push(name === 'careers_record_document_checks' ? `record ${args['p_inspection']}|${args['p_scan']}` : name);
-      return (name === 'careers_job_start' ? 'run-1' : name === 'careers_record_document_checks' ? { ok: true, inspection_status: args['p_inspection'], scan_status: args['p_scan'], releasable: args['p_inspection'] === 'passed' && args['p_scan'] === 'clean' } : true) as T; },
+      return (name === 'careers_job_start' ? 'run-1' : name === 'careers_record_document_checks' ? { ok: true, inspection_status: args['p_inspection'], scan_status: args['p_scan'], releasable: args['p_inspection'] === 'passed' && args['p_scan'] === 'clean', ...(opt.answer ?? {}) } : true) as T; },
     async select<T>(table: string) { return (table === 'careers_job_runs' ? [{ id: 'run-1' }] : docs.map((d) => ({ scan_attempts: 0, inspection_status: 'pending', scan_status: 'pending', inspected_at: null, scanned_at: null, sha256: sha, size_bytes: bytes.length, ...d }))) as T[]; },
-    async update(_t: string, filter: string, patch: Record<string, unknown>) { updates.push(`${Object.keys(patch).join(',')} ${filter.slice(0, 46)}`); return 1; },
+    async update(_t: string, filter: string, patch: Record<string, unknown>) { updates.push(`${Object.keys(patch).join(',')} ${filter.slice(0, 46)}`); if (opt.refuseRelease && 'released_at' in patch) throw new Error('database request failed (400)'); return 1; },
   } as unknown as Db;
   const store: Store = { async signUpload() { throw new Error('no'); }, async download(b, path) { return objects.get(`${b}/${path}`) ?? null; }, async put(b, path, data) { objects.set(`${b}/${path}`, data); }, async remove(b, paths) { for (const x of paths) objects.delete(`${b}/${x}`); } };
   return { db, store, rpc, updates, objects };
@@ -104,11 +104,48 @@ await check('C08 [MOCK] deadlines: a document is not started unless a whole insp
     S.WARM_TIMEOUT_MS + S.TOKEN_TIMEOUT_MS + S.STORE_TIMEOUT_MS + S.INSPECT_RESERVE_MS <= FUNCTION_BUDGET_MS, FUNCTION_BUDGET_MS + S.DB_TIMEOUT_MS < 150_000, SCAN_LOCK_SECONDS * 1000 > 150_000, DOCUMENT_LEASE_MS > 150_000],
     [true, true, true, true, true, true, true], 'service 45 s < call 50 s < platform 60 s; a cold start still leaves room for one inspection; work ends before the 150 s platform limit; lock and lease outlive it');
 });
-await check('C09 [MOCK] stored results are reused for an interrupted release only up to 72 hours; older or undated ones are never released automatically, and never re-inspected', async () => {
+await check('C09 [MOCK] a stored pair is reused for an interrupted release only up to 24 hours; an older or undated pair is inspected again, never released as it is', async () => {
   let asked = 0; const sc = answering((q) => { asked += 1; return fresh(q); }); const stored = { inspection_status: 'passed', scan_status: 'clean' };
-  for (const [name, times, expected] of [['both 71 h old', { inspected_at: iso(NOW - 71 * H), scanned_at: iso(NOW - 71 * H) }, 'released'], ['scan 73 h old', { inspected_at: iso(NOW - H), scanned_at: iso(NOW - 73 * H) }, 'retry'],
-    ['inspection 73 h old', { inspected_at: iso(NOW - 73 * H), scanned_at: iso(NOW - H) }, 'retry'], ['no result times', {}, 'retry'], ['one time missing', { inspected_at: iso(NOW - H), scanned_at: null }, 'retry']] as Array<[string, Partial<S.PendingDoc>, string]>) {
-    const d = doc(1, { ...stored, ...times }), w = world([d]); eq([await S.processDocument(deps(w, sc), d), asked, w.rpc, w.objects.has('careers-cv/a/1')], [expected, 0, [], expected === 'released'], name);
+  eq(S.MAX_REUSED_RESULT_AGE_MS, 24 * H, 'the reuse period');
+  for (const [name, times, inspections] of [['both 23 h old', { inspected_at: iso(NOW - 23 * H), scanned_at: iso(NOW - 23 * H) }, 0], ['both 25 h old', { inspected_at: iso(NOW - 25 * H), scanned_at: iso(NOW - 25 * H) }, 1],
+    ['scan 25 h old', { inspected_at: iso(NOW - H), scanned_at: iso(NOW - 25 * H) }, 1], ['inspection 25 h old', { inspected_at: iso(NOW - 25 * H), scanned_at: iso(NOW - H) }, 1], ['no result times', {}, 1],
+    ['one time missing', { inspected_at: iso(NOW - H), scanned_at: null }, 1]] as Array<[string, Partial<S.PendingDoc>, number]>) {
+    asked = 0; const d = doc(1, { ...stored, ...times }), w = world([d]);
+    eq([await S.processDocument(deps(w, sc), d), asked, w.rpc, w.objects.has('careers-cv/a/1')], ['released', inspections, inspections ? ['record passed|clean'] : [], true], name);
+  }
+  // an expired pair whose fresh inspection is negative or incomplete is not released
+  for (const [name, raw, outcome, recorded] of [['fresh inspection rejects', good({}, { result: 'rejected', reasons: ['javascript'] }), 'blocked', 'record rejected|clean'],
+    ['fresh inspection incomplete', good({ retryable: true }, {}, { result: 'error', code: 'scan_timeout' }, null), 'retry', 'record error|error']] as Array<[string, J, string, string]>) {
+    const d = doc(1, { ...stored, inspected_at: iso(NOW - 30 * H), scanned_at: iso(NOW - 30 * H) }), w = world([d]);
+    eq([await S.processDocument(deps(w, answering((q) => ({ ...raw, request_id: q.request_id, document_id: q.document_id }))), d), w.rpc, w.objects.has('careers-cv/a/1')], [outcome, [recorded], false], name);
+  }
+  // the database refuses the release (pair expired or replaced meanwhile, document erased): nothing stays in the staff bucket
+  const d = doc(1, { ...stored, inspected_at: iso(NOW - H), scanned_at: iso(NOW - H) }), w = world([d], { refuseRelease: true });
+  eq([await S.processDocument(deps(w, sc), d), [...w.objects.keys()]], ['retry', ['careers-cv-quarantine/a/1']], 'release refused by the database');
+});
+await check('C11 [MOCK] positive results are submitted only as the pair of one inspection; negative results always; the database answer must agree with the verdict', async () => {
+  const with_ = (raw: J) => answering((q) => ({ ...raw, request_id: q.request_id, document_id: q.document_id }));
+  const half1 = good({ retryable: true }, {}, { result: 'error', code: 'scan_timeout' }, null), half2 = good({ retryable: true }, { result: 'error', reasons: ['inspection_timeout'] });
+  const rejected = good({}, { result: 'rejected', reasons: ['javascript'] }), infected = good({}, {}, { result: 'infected' });
+  const rejectedHalf = good({ retryable: true }, { result: 'rejected', reasons: ['javascript'] }, { result: 'error', code: 'scan_timeout' }, null);
+  eq([S.pairOnly({ inspection: 'passed', inspectionEngine: 'a', scan: 'error', scanEngine: null }), S.pairOnly({ inspection: 'error', inspectionEngine: null, scan: 'clean', scanEngine: 'b' })],
+    [{ inspection: 'error', inspectionEngine: null, scan: 'error', scanEngine: null }, { inspection: 'error', inspectionEngine: null, scan: 'error', scanEngine: null }], 'a lone positive result is withheld');
+  for (const [name, raw, outcome, recorded] of [['passed + error', half1, 'retry', 'record error|error'], ['error + clean', half2, 'retry', 'record error|error'], ['rejected + clean', rejected, 'blocked', 'record rejected|clean'],
+    ['passed + infected', infected, 'blocked', 'record passed|infected'], ['rejected + error', rejectedHalf, 'blocked', 'record rejected|error'], ['passed + clean', good(), 'released', 'record passed|clean']] as Array<[string, J, string, string]>) {
+    const d = doc(1), w = world([d]); eq([await S.processDocument(deps(w, with_(raw)), d), w.rpc, w.objects.has('careers-cv/a/1')], [outcome, [recorded], outcome === 'released'], name);
+  }
+  // the database stored something else than this inspection's verdict: never released
+  for (const [name, raw, answer, outcome] of [
+    ['verdict passed + clean, database holds a rejection', good(), { inspection_status: 'rejected', scan_status: 'clean', releasable: false }, 'blocked'],
+    ['verdict passed + clean, database holds an infection', good(), { inspection_status: 'passed', scan_status: 'infected', releasable: false }, 'blocked'],
+    ['verdict passed + clean, database stored nothing', good(), { inspection_status: 'pending', scan_status: 'failed', releasable: false }, 'retry'],
+    ['verdict passed + clean, pair stored but not releasable', good(), { inspection_status: 'passed', scan_status: 'clean', releasable: false }, 'retry'],
+    ['verdict passed + clean, answer without statuses', good(), { inspection_status: undefined, scan_status: undefined, releasable: true }, 'retry'],
+    ['verdict rejected, database still reports a releasable pair', rejected, { inspection_status: 'passed', scan_status: 'clean', releasable: true }, 'retry'],
+    ['verdict infected, database still reports a releasable pair', infected, { inspection_status: 'passed', scan_status: 'clean', releasable: true }, 'retry'],
+    ['incomplete verdict, database reports a releasable pair of an earlier inspection', half1, { inspection_status: 'passed', scan_status: 'clean', releasable: true }, 'retry'],
+    ['database refused the record', good(), { ok: false, code: 'malformed_result' }, 'retry']] as Array<[string, J, J, string]>) {
+    const d = doc(1), w = world([d], { answer }); eq([await S.processDocument(deps(w, with_(raw)), d), w.objects.has('careers-cv/a/1'), w.updates.filter((u) => u.startsWith('bucket'))], [outcome, false, []], name);
   }
 });
 await check('C10 caller address: complete IPv6 parsing, one canonical spelling per address, IPv4-mapped addresses folded, limits per IPv6 /64', () => {

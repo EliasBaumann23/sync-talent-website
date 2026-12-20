@@ -24,9 +24,10 @@ export const MAX_ANSWER_AGE_MS = 10 * 60_000;         // an answer must have bee
 export const MAX_CLOCK_SKEW_MS = 5 * 60_000;          // a signature build time may not lie further in the future than this
 export const MAX_RESPONSE_BYTES = 16_384;             // the service never sends more than 4,096 bytes
 // A stored "passed + clean" pair (release interrupted) may be reused without a second inspection for at most this long,
-// measured from the older of the two stored result times. The database does not allow a stored result to be replaced, so
-// beyond this age the document is no longer released automatically and stays in quarantine for a manual decision.
-export const MAX_REUSED_RESULT_AGE_MS = 72 * 3600_000;
+// measured from the older of the two stored result times. Must equal the interval in careers_guard_document and
+// careers_record_document_checks (Migration D), which enforce it at release whatever this code believes. An older
+// pair is inspected again; the database withdraws it when the fresh results are recorded.
+export const MAX_REUSED_RESULT_AGE_MS = 24 * 3600_000;
 // ---- Deadlines, inner to outer (ATLAS-SCN-04; the service's own limits are in app/server.py) ---------------------------
 export const SERVICE_REQUEST_BUDGET_MS = 45_000;      // the service answers /v1/inspect within this, by construction
 export const INSPECT_TIMEOUT_MS = 50_000;             // this call gives up after the service must have answered
@@ -115,23 +116,29 @@ export interface DocDeps { db: Db; store: Store; scanner: Scanner | null; quaran
 // 'deferred': nothing was recorded and no attempt was counted (service unavailable, or not enough time left in this run).
 export type DocOutcome = 'released' | 'blocked' | 'retry' | 'skipped' | 'deferred';
 export interface PendingDoc { id: string; storage_path: string; sha256: string; size_bytes: number; inspection_status?: string; scan_status?: string; inspected_at?: string | null; scanned_at?: string | null }
+/** Positive results are submitted only as the pair of one inspection: a positive result beside an incomplete one is
+ *  not submitted. Negative results are always submitted. */
+export function pairOnly(c: Checks): Checks {
+  if (c.inspection === 'passed' && c.scan === 'error') return { ...c, inspection: 'error', inspectionEngine: null };
+  if (c.scan === 'clean' && c.inspection === 'error') return { ...c, scan: 'error', scanEngine: null };
+  return c;
+}
 /** Inspects one pending document and releases it only if the database confirms both results for these exact bytes. */
 export async function processDocument(d: DocDeps, doc: PendingDoc): Promise<DocOutcome> {
   if (!d.scanner) return 'skipped';   // no scanner configured: nothing is inspected, nothing is released
   const now = () => d.nowMs?.() ?? Date.now(), left = () => (d.deadlineMs ?? Infinity) - now();
   const record = (sha: string, c: Checks) => d.db.rpc<{ ok: boolean; code?: string; inspection_status?: string; scan_status?: string; releasable?: boolean }>('careers_record_document_checks',
     { p_document: doc.id, p_sha256: sha, p_inspection: c.inspection, p_inspection_engine: c.inspectionEngine, p_scan: c.scan, p_scan_engine: c.scanEngine });
-  const stored = doc.inspection_status === 'passed' && doc.scan_status === 'clean';
-  if (stored) {
-    // Both results already stored for this checksum (an earlier release step did not complete): no second inspection,
-    // but only while both results are recent enough. NaN (a missing time) fails the comparison.
-    const oldest = Math.min(Date.parse(doc.inspected_at ?? ''), Date.parse(doc.scanned_at ?? ''));
-    if (!(now() - oldest <= MAX_REUSED_RESULT_AGE_MS)) { d.log('stored_results_too_old', { document: doc.id }); return 'retry'; }
-  } else if (left() < INSPECT_RESERVE_MS + STORE_TIMEOUT_MS) return 'deferred';
+  // Both results already stored for this checksum (an earlier release step did not complete): no second inspection
+  // while both are recent enough. NaN (a missing time) fails the comparison. An older pair is inspected again.
+  const oldest = Math.min(Date.parse(doc.inspected_at ?? ''), Date.parse(doc.scanned_at ?? ''));
+  const stored = doc.inspection_status === 'passed' && doc.scan_status === 'clean' && now() - oldest <= MAX_REUSED_RESULT_AGE_MS;
+  if (!stored && doc.inspection_status === 'passed' && doc.scan_status === 'clean') d.log('stored_results_too_old', { document: doc.id });
+  if (!stored && left() < INSPECT_RESERVE_MS + STORE_TIMEOUT_MS) return 'deferred';
   const bytes = await d.store.download(d.quarantineBucket, doc.storage_path, d.maxBytes);
   if (!bytes) { await record(doc.sha256, FAILED); return 'retry'; }
   const sha = await sha256Hex(bytes);
-  if (sha !== doc.sha256 || bytes.length !== doc.size_bytes) { await record(sha, FAILED); d.log('document_changed', { document: doc.id }); return 'blocked'; }   // the database stores "checksum_mismatch"
+  if (sha !== doc.sha256 || bytes.length !== doc.size_bytes) { await record(sha, FAILED); d.log('document_changed', { document: doc.id }); return 'blocked'; }   // the database stores "checksum_mismatch" and withdraws a stored pair
   if (!stored) {
     const req: InspectionRequest = { request_id: d.uuid(), document_id: doc.id, sha256: sha, size_bytes: bytes.length, bytes };
     let checks = FAILED;
@@ -140,9 +147,17 @@ export async function processDocument(d: DocDeps, doc: PendingDoc): Promise<DocO
       if (e instanceof ScannerUnavailable) { d.log('scanner_not_available', { document: doc.id, status: e.status }); return 'deferred'; }   // no attempt is counted
       d.log('scanner_unavailable', { document: doc.id });
     }
-    const r = await record(sha, checks);
+    const r = await record(sha, pairOnly(checks));
     if (!r.ok) return 'retry';
-    if (!r.releasable) return r.inspection_status === 'rejected' || r.scan_status === 'infected' ? 'blocked' : 'retry';
+    // The database's answer is compared with the verdict of THIS inspection; nothing is released on any difference.
+    const blocked = r.inspection_status === 'rejected' || r.scan_status === 'infected';
+    if ((checks.inspection === 'rejected' && r.inspection_status !== 'rejected') || (checks.scan === 'infected' && r.scan_status !== 'infected')) {
+      d.log('verdict_not_stored', { document: doc.id }); return blocked ? 'blocked' : 'retry';
+    }
+    if (checks.inspection !== 'passed' || checks.scan !== 'clean') return blocked ? 'blocked' : 'retry';   // negative, or incomplete
+    if (r.inspection_status !== 'passed' || r.scan_status !== 'clean' || r.releasable !== true) {
+      d.log('verdict_conflict', { document: doc.id }); return blocked ? 'blocked' : 'retry';
+    }
   }
   if (left() < RELEASE_RESERVE_MS) return 'retry';   // both results are stored; the release is completed by the next run
   // Release: the bytes written to the staff bucket are the bytes that were hashed and inspected above. A copy left by
@@ -151,7 +166,10 @@ export async function processDocument(d: DocDeps, doc: PendingDoc): Promise<DocO
   await d.store.put(d.releasedBucket, doc.storage_path, bytes);
   const back = await d.store.download(d.releasedBucket, doc.storage_path, d.maxBytes);
   if (!back || (await sha256Hex(back)) !== sha) { await d.store.remove(d.releasedBucket, [doc.storage_path]); return 'retry'; }
-  const n = await d.db.update('careers_application_documents', `id=eq.${doc.id}&released_at=is.null`, { bucket: d.releasedBucket, released_at: new Date().toISOString() });
+  // The database refuses the release if the pair is older than the reuse period, was replaced, or the document was erased.
+  let n = 0;
+  try { n = await d.db.update('careers_application_documents', `id=eq.${doc.id}&released_at=is.null&inspection_status=eq.passed&scan_status=eq.clean`, { bucket: d.releasedBucket, released_at: new Date().toISOString() }); }
+  catch { d.log('release_refused', { document: doc.id }); }
   if (n !== 1) { await d.store.remove(d.releasedBucket, [doc.storage_path]); return 'retry'; }   // the database refused: nothing stays in the staff bucket
   await d.store.remove(d.quarantineBucket, [doc.storage_path]);
   return 'released';

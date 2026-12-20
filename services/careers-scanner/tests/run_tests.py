@@ -153,7 +153,7 @@ empty = tempfile.mkdtemp(prefix='scn-empty-'); svc = start({}, db=empty); s, b, 
 check('C3 [real ClamAV] signatures missing: the engine does not start and nothing is scanned (503, retryable)', (s, b) == (503, {'error': 'engine_failed', 'retryable': True}), f'{s} {b}'); stop(svc)
 age = sig['age_hours'] if sig else 0
 if age > 1.05:
-    svc = start({'SCANNER_MAX_SIGNATURE_AGE_HOURS': '1'}, wait=False); time.sleep(1); rs, rb = call(svc, 'GET', '/readyz', timeout=60); s, b, _, _ = inspect(svc, data); s2, b2, _, _ = inspect(svc, read('malware', 'eicar-plain.pdf'))
+    svc = start({'SCANNER_MAX_SIGNATURE_AGE_HOURS': '1', 'SCANNER_READY_WAIT_SECONDS': '36'}, wait=False); time.sleep(1); rs, rb = call(svc, 'GET', '/readyz', timeout=60); s, b, _, _ = inspect(svc, data); s2, b2, _, _ = inspect(svc, read('malware', 'eicar-plain.pdf'))
     check(f'C4 [real ClamAV] signatures older than the allowed age (real signatures {age} h old, limit set to 1 h for this test): the service is NOT ready and gives no verdict at all (503 "signatures_stale", retryable)',
           (rs, rb.get('error')) == (503, 'signatures_stale') and (s, b) == (503, {'error': 'signatures_stale', 'retryable': True}) and (s2, b2) == (s, b) and '"event":"inspected"' not in open(svc['log']).read(), f'{rs} {rb} {s} {b}'); stop(svc)
 else: results.append({'name': 'C4 stale signatures', 'ok': None, 'detail': 'NOT EXECUTED: today\'s signatures are under one hour old'}); print('NOT EXECUTED  C4 stale signatures')

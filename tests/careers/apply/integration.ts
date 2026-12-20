@@ -285,14 +285,14 @@ await check('D01 [mock scanner] both checks passed for the same document: releas
 });
 await check('D02 [mock scanner] one check missing, failed, timed out, unknown or malformed: never released', async () => {
   const variants: Array<[string, Scanner, string]> = [
-    ['inspection passed, scan error', scanner((q) => answer(q, 'passed', 'error')), 'passed|failed'], ['scan clean, inspection error', scanner((q) => answer(q, 'error', 'clean')), 'pending|clean'],
+    ['inspection passed, scan error', scanner((q) => answer(q, 'passed', 'error')), 'pending|failed'], ['scan clean, inspection error', scanner((q) => answer(q, 'error', 'clean')), 'pending|failed'],
     ['scanner unreachable', { inspect: async () => { throw new Error('timeout'); } }, 'pending|failed'], ['unknown values', scanner((q) => answer(q, 'fine', 'probably')), 'pending|failed'],
     ['not an object', scanner(() => 'OK'), 'pending|failed'], ['parts missing', scanner((q) => ({ request_id: q.request_id, document_id: q.document_id, sha256: q.sha256, size_bytes: q.size_bytes, ok: true })), 'pending|failed'],
     ['single success flag only', scanner((q) => ({ ...answer(q), pdf_inspection: undefined, malware_scan: undefined, success: true })), 'pending|failed'],
-    ['stale signatures', scanner((q) => answer(q, 'passed', 'clean', { malware_scan: { result: 'clean', engine: 'clamav-test', signatures: { version: '1', age_hours: 400 } } })), 'passed|failed'],
-    ['signature age not stated', scanner((q) => answer(q, 'passed', 'clean', { malware_scan: { result: 'clean', engine: 'clamav-test' } })), 'passed|failed'],
+    ['stale signatures', scanner((q) => answer(q, 'passed', 'clean', { malware_scan: { result: 'clean', engine: 'clamav-test', signatures: { version: '1', age_hours: 400 } } })), 'pending|failed'],
+    ['signature age not stated', scanner((q) => answer(q, 'passed', 'clean', { malware_scan: { result: 'clean', engine: 'clamav-test' } })), 'pending|failed'],
     ['answer for another document', scanner((q) => answer({ ...q, document_id: randomUUID() })), 'pending|failed'], ['answer for another request', scanner((q) => answer({ ...q, request_id: randomUUID() })), 'pending|failed'],
-    ['answer for other bytes', scanner((q) => answer({ ...q, sha256: 'e'.repeat(64) })), 'pending|failed'], ['engine not named', scanner((q) => answer(q, 'passed', 'clean', { pdf_inspection: { result: 'passed', engine: '' } })), 'pending|clean'],
+    ['answer for other bytes', scanner((q) => answer({ ...q, sha256: 'e'.repeat(64) })), 'pending|failed'], ['engine not named', scanner((q) => answer(q, 'passed', 'clean', { pdf_inspection: { result: 'passed', engine: '' } })), 'pending|failed'],
   ];
   for (const [name, s, want] of variants) {
     const d = await submitted(`D02 ${name}`); const out = await processDocument(docDeps(s), d);
@@ -325,7 +325,7 @@ await check('D05 [mock scanner] the inspection queue: bounded, leased, releases 
   const h = { ...docDeps(scanner((q) => answer(q, 'passed', q.document_id === bad.id ? 'error' : 'clean'))), nowMs: () => Date.now() };
   const [r1, r2] = await Promise.all([inspectPendingDocuments(h), inspectPendingDocuments(h)]);
   eq([[r1.ran, r2.ran].sort(), r1.processed + r2.processed, r1.failed + r2.failed], [[false, true], 1, 1], 'one run, one released, one to retry');
-  eq([state(good.id), state(bad.id)], ['passed|clean|careers-cv|t|-', 'passed|failed|careers-cv-quarantine|f|scanner_error'], 'states');
+  eq([state(good.id), state(bad.id)], ['passed|clean|careers-cv|t|-', 'pending|failed|careers-cv-quarantine|f|scanner_error'], 'states');
   eq((await inspectPendingDocuments(h)).processed, 0, 'the failed scan waits for its back-off; nothing is processed twice');
 });
 await check('D06 [mock scanner] a partial result or an interrupted release is picked up again; a re-used quarantine location is swept', async () => {
@@ -335,7 +335,8 @@ await check('D06 [mock scanner] a partial result or an interrupted release is pi
   const failing: Store = { download: (b, p, m) => store.download(b, p, m), remove: (b, p) => store.remove(b, p), signUpload: (b, p) => store.signUpload(b, p),
     put: async (b, p, bytes) => { await store.put(b, p, bytes.subarray(0, 10)); throw new Error('interrupted'); } };   // leaves a broken copy behind
   let threw = false; try { await processDocument({ ...docDeps(scanner((q) => answer(q))), store: failing }, stuck); } catch { threw = true; }
-  eq([threw, state(partial.id), state(stuck.id), inBuckets(stuck.storage_path)], [true, 'pending|clean|careers-cv-quarantine|f|-', 'passed|clean|careers-cv-quarantine|f|-', [true, true]], 'states before the queue runs');
+  eq([threw, state(partial.id), state(stuck.id), inBuckets(stuck.storage_path)], [true, 'pending|failed|careers-cv-quarantine|f|scanner_error', 'passed|clean|careers-cv-quarantine|f|-', [true, true]], 'states before the queue runs');
+  sql(`update public.careers_application_documents set scan_status='pending', scan_next_attempt_at=now() where id='${partial.id}'`, 'service_role');   // queued again, as the next run would after the back-off
   const h = { ...docDeps(scanner((q) => { calls += 1; return answer(q); })), nowMs: () => Date.now() };
   const r = await inspectPendingDocuments(h);
   eq([r.processed, r.failed, calls, state(partial.id), state(stuck.id), inBuckets(partial.storage_path), inBuckets(stuck.storage_path)], [2, 0, 1, 'passed|clean|careers-cv|t|-', 'passed|clean|careers-cv|t|-', [false, true], [false, true]], 'both released; the scanner was asked once');
@@ -346,6 +347,43 @@ await check('D06 [mock scanner] a partial result or an interrupted release is pi
   const pending = await submitted('D06 still pending'); sql(`update public.careers_upload_intents set created_at=now()-interval '3 hours' where storage_path='${pending.storage_path}'`);
   await cleanupAbandonedUploads({ db, store, quarantineBucket: cfg.quarantineBucket, log: () => {}, nowMs: () => Date.now() });
   eq([inBuckets(stuck.storage_path), inBuckets(pending.storage_path)], [[false, true], [true, false]], 'orphan swept; a document still in quarantine keeps its file');
+});
+await check('D07 [mock scanner, Migration D] results of different inspections never combine; a later negative result replaces an unreleased pair; nothing is released on a disagreement', async () => {
+  const requeue = (id: string) => sql(`update public.careers_application_documents set scan_status='pending' where id='${id}' and scan_status='failed'`, 'service_role');
+  const attempts = (id: string) => sql(`select scan_attempts from public.careers_application_documents where id='${id}'`);
+  // passed + error, then rejected + clean
+  const a = await submitted('D07 a'); eq(await processDocument(docDeps(scanner((q) => answer(q, 'passed', 'error'))), a), 'retry', 'a: first inspection incomplete'); requeue(a.id);
+  eq([await processDocument(docDeps(scanner((q) => answer(q, 'rejected', 'clean'))), a), state(a.id), inBuckets(a.storage_path)], ['blocked', 'rejected|clean|careers-cv-quarantine|f|-', [true, false]], 'a: the rejection of the second inspection stands');
+  // error + clean, then passed + infected
+  const b = await submitted('D07 b'); eq(await processDocument(docDeps(scanner((q) => answer(q, 'error', 'clean'))), b), 'retry', 'b: first inspection incomplete'); requeue(b.id);
+  eq([await processDocument(docDeps(scanner((q) => answer(q, 'passed', 'infected'))), b), state(b.id), inBuckets(b.storage_path)], ['blocked', 'passed|infected|careers-cv-quarantine|f|-', [true, false]], 'b: the infection of the second inspection stands');
+  // halves of three inspections: nothing is stored or released, every attempt is counted; one complete inspection releases
+  const c = await submitted('D07 c');
+  for (const [i, m] of [['passed', 'error'], ['error', 'clean'], ['passed', 'error']] as Array<[string, string]>) { eq(await processDocument(docDeps(scanner((q) => answer(q, i, m))), c), 'retry', `c: ${i}+${m}`); requeue(c.id); }
+  eq([state(c.id), attempts(c.id), inBuckets(c.storage_path)], ['pending|pending|careers-cv-quarantine|f|scanner_error', '3', [true, false]], 'c: three halves, no result stored, three attempts');
+  eq([await processDocument(docDeps(scanner((q) => answer(q))), c), state(c.id)], ['released', 'passed|clean|careers-cv|t|-'], 'c: one complete inspection releases');
+  // A stored pair whose release was interrupted. This code then believes the pair is 25 hours old and inspects again.
+  const LATER = () => Date.now() + 25 * 3600_000, stamp = () => new Date(LATER()).toISOString();
+  const interrupted = async (text: string) => {
+    const d = await submitted(text); const failing: Store = { download: (x, p, m) => store.download(x, p, m), remove: (x, p) => store.remove(x, p), signUpload: (x, p) => store.signUpload(x, p), put: async () => { throw new Error('interrupted'); } };
+    try { await processDocument({ ...docDeps(scanner((q) => answer(q))), store: failing }, d); } catch { /* both results stored, release not completed */ }
+    eq(state(d.id), 'passed|clean|careers-cv-quarantine|f|-', `${text}: pair stored, not released`);
+    return { ...d, inspection_status: 'passed', scan_status: 'clean', inspected_at: new Date().toISOString(), scanned_at: new Date().toISOString() };
+  };
+  const later = (sc: Scanner) => ({ ...docDeps(sc), nowMs: LATER });
+  const e = await interrupted('D07 e'); let asked = 0;
+  eq([await processDocument(later(scanner((q) => { asked += 1; return answer(q, 'rejected', 'infected', { processed_at: stamp() }); })), e), asked, state(e.id), inBuckets(e.storage_path)], ['blocked', 1, 'rejected|infected|careers-cv-quarantine|f|-', [true, false]], 'e: the fresh negative verdict replaces the stored pair');
+  eq(sql(`select string_agg(event_type, ',' order by event_type) from public.careers_application_events where application_id='${e.application_id}' and event_type like 'document_%'`),
+    'document_inspection_passed,document_inspection_rejected,document_received,document_scan_clean,document_scan_infected', 'e: history shows the stored pair and both replacing results');
+  const f = await interrupted('D07 f');
+  eq([await processDocument(later(scanner((q) => answer(q, 'passed', 'error', { processed_at: stamp() }))), f), state(f.id), attempts(f.id), inBuckets(f.storage_path)], ['retry', 'passed|clean|careers-cv-quarantine|f|-', '2', [true, false]], 'f: an incomplete fresh inspection releases nothing; the attempt is counted');
+  const g = await interrupted('D07 g');
+  const freshSigs = { version: '28215', built_at: new Date(LATER() - 2 * 3600_000).toISOString(), age_hours: 2 };
+  eq([await processDocument(later(scanner((q) => answer(q, 'passed', 'clean', { processed_at: stamp(), malware_scan: { result: 'clean', engine: 'clamav-test', signatures: freshSigs } }))), g), state(g.id), inBuckets(g.storage_path)], ['released', 'passed|clean|careers-cv|t|-', [false, true]], 'g: a complete fresh inspection releases');
+  // the database refuses direct partial writes from the backend key too
+  const h = await submitted('D07 h');
+  let refused = false; try { await db.update('careers_application_documents', `id=eq.${h.id}`, { inspection_status: 'passed', inspection_engine: 'x', inspection_sha256: h.sha256 }); } catch { refused = true; }
+  eq([refused, state(h.id)], [true, 'pending|pending|careers-cv-quarantine|f|-'], 'h: half a pair written directly with the backend key is refused');
 });
 // ---------- Database rules under real concurrency (separate connections) ----------
 await check('C01 ten simultaneous uses of one download grant: exactly one succeeds; direct writes are refused (carries test 39, isolated database)', async () => {
@@ -558,10 +596,10 @@ await check('S03 [mock scanner] an answer that is old, post-dated, undated or wi
     ['answer produced an hour ago (replayed)', scanner((q) => answer(q, 'passed', 'clean', { processed_at: new Date(Date.now() - 3600_000).toISOString() })), 'pending|failed'],
     ['answer dated in the future', scanner((q) => answer(q, 'passed', 'clean', { processed_at: new Date(Date.now() + 3600_000).toISOString() })), 'pending|failed'],
     ['no timestamp', scanner((q) => answer(q, 'passed', 'clean', { processed_at: undefined })), 'pending|failed'], ['unreadable timestamp', scanner((q) => answer(q, 'passed', 'clean', { processed_at: 'yesterday' })), 'pending|failed'],
-    ['signature version missing', scanner((q) => answer(q, 'passed', 'clean', { malware_scan: { result: 'clean', engine: 'ClamAV/1.5.5', signatures: { built_at: sigs(2).built_at, age_hours: 2 } } })), 'passed|failed'],
-    ['signature version not a version', scanner((q) => answer(q, 'passed', 'clean', { malware_scan: { result: 'clean', engine: 'ClamAV/1.5.5', signatures: { ...sigs(2), version: 'x'.repeat(60) } } })), 'passed|failed'],
-    ['negative signature age', scanner((q) => answer(q, 'passed', 'clean', { malware_scan: { result: 'clean', engine: 'ClamAV/1.5.5', signatures: { ...sigs(2), age_hours: -1 } } })), 'passed|failed'],
-    ['signatures 48.5 hours old', scanner((q) => answer(q, 'passed', 'clean', { malware_scan: { result: 'clean', engine: 'ClamAV/1.5.5', signatures: sigs(48.5, '28215') } })), 'passed|failed']];
+    ['signature version missing', scanner((q) => answer(q, 'passed', 'clean', { malware_scan: { result: 'clean', engine: 'ClamAV/1.5.5', signatures: { built_at: sigs(2).built_at, age_hours: 2 } } })), 'pending|failed'],
+    ['signature version not a version', scanner((q) => answer(q, 'passed', 'clean', { malware_scan: { result: 'clean', engine: 'ClamAV/1.5.5', signatures: { ...sigs(2), version: 'x'.repeat(60) } } })), 'pending|failed'],
+    ['negative signature age', scanner((q) => answer(q, 'passed', 'clean', { malware_scan: { result: 'clean', engine: 'ClamAV/1.5.5', signatures: { ...sigs(2), age_hours: -1 } } })), 'pending|failed'],
+    ['signatures 48.5 hours old', scanner((q) => answer(q, 'passed', 'clean', { malware_scan: { result: 'clean', engine: 'ClamAV/1.5.5', signatures: sigs(48.5, '28215') } })), 'pending|failed']];
   for (const [name, s, expected] of variants) { const d = await submitted(`S03 ${name}`); eq([await processDocument(docDeps(s), d), state(d.id).split('|').slice(0, 4).join('|'), inBuckets(d.storage_path)], ['retry', `${expected}|careers-cv-quarantine|f`, [true, false]], name); }
   const ok = await submitted('S03 just under 48 h'); eq(await processDocument(docDeps(scanner((q) => answer(q, 'passed', 'clean', { malware_scan: { result: 'clean', engine: 'ClamAV/1.5.5', signatures: sigs(47.9, '28215') } }))), ok), 'released', '47.9 hours is still accepted');
 });

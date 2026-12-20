@@ -87,11 +87,17 @@ locally — if it exceeds 36 s, the first readiness call of a cold start returns
 signature update and reload times; transfer time of a 10 MB document from Supabase to Cloud Run (8 s allowed); identity
 token exchange; storage call times.
 
-**Reuse of stored results.** If both results were stored but the release step was interrupted, the release is completed
-later **without a second inspection, for at most 72 hours** after the older of the two results (`MAX_REUSED_RESULT_AGE_MS`).
-The signatures behind such a release can therefore be up to 48 + 72 = 120 h old at the moment of release. Beyond 72 h the
-document is never released automatically and stays in quarantine. The limit is one constant and can be lowered; a stored
-result cannot be replaced (database rule), so a lower limit means more documents need a manual decision.
+**Reuse of stored results (Migration D).** If both results were stored but the release step was interrupted, the
+release is completed later **without a second inspection, for at most 24 hours** after the older of the two results
+(`MAX_REUSED_RESULT_AGE_MS`; the database enforces the same period at release, at the real time after every lock wait).
+The signatures behind such a release can therefore be up to 48 + 24 = 72 h old at the moment of release. An older pair
+is inspected again: the database withdraws it and stores the results of the fresh inspection. Retries still end three
+days after submission.
+
+**One inspection, one pair (Migration D).** The backend submits "passed" and "clean" only together, from one validated
+answer; a positive result beside an incomplete one is not submitted. Negative results are always submitted and replace
+a stored, unreleased pair. After recording, the backend compares what the database stored with the verdict of this
+inspection and releases nothing on any difference.
 
 ## Authentication (design; nothing created; the final choice needs separate approval)
 Cloud Run "require authentication" (IAM), no public access. Proposed: a dedicated service account that the backend uses
