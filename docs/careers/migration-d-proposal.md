@@ -71,7 +71,8 @@ Migration D keeps 609 lines; its value is reported by the rehearsal and becomes 
 | Rehearsal file, LF and CR+LF | 16 groups: 15 full, 1 partial (D11 single session), 0 failed; rolled back, nothing left |
 | Separate connections (`tests/careers/hosted_d/concurrency.sh`) | 8 of 8 |
 | Backend contract, no database | 11 of 11 |
-| Backend integration with Migration D | 39 of 39 (S05, S06 against the real local scanner: see the archive change report) |
+| Backend integration with Migration D, mock scanner | 39 of 39; S05 and S06 against the real local scanner NOT EXECUTED |
+| Complete scanner suite and revision tests, real engines | 22 of 22 and 16 of 16 |
 
 Brief item to test group: 1 D01, 2 D02, 3 D03, 4 D04, 5 D05, 6 D06, 7 D07, 8 D08, 9 D09, 10 D10, 11 D11 + K1 to K5c,
 12 D12, 13 D13, 14 D14.
