@@ -22,7 +22,7 @@ SELECT
  (SELECT string_agg(proname||'='||md5(replace(prosrc, chr(13), '')), ', ' ORDER BY proname) FROM pg_proc WHERE pronamespace='public'::regnamespace
    AND proname IN ('careers_guard_document','careers_record_document_checks')) AS replaced_functions,
    -- expected careers_guard_document=cf5ba963e8ca3d1d31095f9fa001efab, careers_record_document_checks=0383e21aaa8b1f8b34129e272d6285e1
-   -- [D, revision 1: careers_guard_document=c8c2e2c2f2b89508e5cfc2bdf3829a17, careers_record_document_checks=0337e74da5c9421873070930003eb4aa]
+   -- [Migration D revision 1: careers_guard_document=8a6b7c702bb45cadf3f6459b8491aa25, careers_record_document_checks=9450f8c705ab8d94237158c354c61f73]
  (SELECT string_agg(proname||':'||pg_get_userbyid(proowner)||':'||prosecdef||':'||coalesce(proconfig::text,'')||':'||coalesce(proacl::text,''), ' ; ' ORDER BY proname) FROM pg_proc WHERE pronamespace='public'::regnamespace
    AND proname IN ('careers_guard_document','careers_record_document_checks')) AS function_settings,
    -- expected (before and after) careers_guard_document:postgres:false:{search_path=pg_catalog}:{postgres=X/postgres,service_role=X/postgres} ; careers_record_document_checks:postgres:false:{search_path=pg_catalog}:{postgres=X/postgres,service_role=X/postgres}

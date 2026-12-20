@@ -178,14 +178,15 @@ BEGIN
   NEW.inspected_at = t;   -- a result stored now (pending -> passed | rejected, passed -> rejected)
  END IF;
  -- Check 2: malware scan. Migration D: infected is final; every result of a released document is final; before release
- -- "clean" may be replaced by "infected" or withdrawn (pending | failed), never edited in place. failed -> pending only.
+ -- "clean" may be replaced by "infected" or withdrawn (pending | failed), never edited in place. failed -> pending or
+ -- infected only (revision 1: an infection found while a scan had failed is stored, and is final like any other).
  IF OLD.scan_status = 'infected' OR OLD.released_at IS NOT NULL OR (OLD.scan_status = 'clean' AND NEW.scan_status = 'clean') THEN
   IF NEW.scan_status IS DISTINCT FROM OLD.scan_status OR NEW.scan_engine IS DISTINCT FROM OLD.scan_engine
      OR NEW.scanned_at IS DISTINCT FROM OLD.scanned_at OR NEW.scan_sha256 IS DISTINCT FROM OLD.scan_sha256 THEN
    RAISE EXCEPTION 'A scan verdict is final';
   END IF;
- ELSIF OLD.scan_status = 'failed' AND NEW.scan_status NOT IN ('failed','pending') THEN
-  RAISE EXCEPTION 'A scan verdict is final';   -- a failed scan may only be queued again, never released
+ ELSIF OLD.scan_status = 'failed' AND NEW.scan_status NOT IN ('failed','pending','infected') THEN
+  RAISE EXCEPTION 'A scan verdict is final';   -- a failed scan may only be queued again or found infected, never released
  ELSIF OLD.scan_status = 'clean' AND NEW.scan_status IN ('pending','failed') THEN
   NEW.scan_engine = NULL; NEW.scanned_at = NULL; NEW.scan_sha256 = NULL;   -- withdrawn
  ELSIF NEW.scan_status IN ('clean','infected') THEN
@@ -201,6 +202,13 @@ BEGIN
   RAISE EXCEPTION 'The two positive results are stored and withdrawn only together';
  END IF;
  IF NEW.scan_attempts < OLD.scan_attempts THEN RAISE EXCEPTION 'Scan attempts cannot be reset'; END IF;
+ -- Migration D, revision 1: the attempt ceiling. After 12 counted attempts a failed scan is not queued again and no new
+ -- pair of positive results is stored, whoever asks. Negative results stay recordable; a pair stored by the 12th
+ -- attempt itself can still be released while it is recent.
+ IF OLD.scan_attempts >= 12 AND ((OLD.scan_status = 'failed' AND NEW.scan_status = 'pending')
+    OR ((i_new OR s_new) AND NEW.inspection_status = 'passed' AND NEW.scan_status = 'clean')) THEN
+  RAISE EXCEPTION 'The attempt ceiling is reached: no further scan is queued and no positive result is stored';
+ END IF;
  -- Release.
  IF OLD.bucket = 'careers-cv' AND NEW.bucket <> 'careers-cv' THEN RAISE EXCEPTION 'A released document cannot return to quarantine'; END IF;
  IF OLD.released_at IS NOT NULL AND NEW.released_at IS DISTINCT FROM OLD.released_at THEN RAISE EXCEPTION 'A release cannot be altered'; END IF;
@@ -268,9 +276,10 @@ BEGIN
  -- The scan result after this call.
  ns := CASE
   WHEN d.scan_status = 'infected' THEN 'infected'
-  WHEN p_scan = 'infected' AND d.scan_status IN ('pending','clean') THEN 'infected'
-  WHEN d.scan_status = 'pending' AND p_scan = 'clean' AND (d.inspection_status = 'rejected' OR p_inspection = 'rejected' OR (p_inspection = 'passed' AND d.inspection_status = 'pending')) THEN 'clean'
-  WHEN d.scan_status = 'pending' THEN 'failed'   -- scanner error, or "clean" beside an incomplete inspection
+  WHEN p_scan = 'infected' AND d.scan_status IN ('pending','failed','clean') THEN 'infected'   -- revision 1: also while a scan had failed
+  WHEN d.scan_status = 'pending' AND p_scan = 'clean' AND (d.inspection_status = 'rejected' OR p_inspection = 'rejected'
+        OR (p_inspection = 'passed' AND d.inspection_status = 'pending' AND d.scan_attempts < 12)) THEN 'clean'   -- revision 1: no new pair after 12 attempts
+  WHEN d.scan_status = 'pending' THEN 'failed'   -- scanner error, "clean" beside an incomplete inspection, or the attempt ceiling
   ELSE d.scan_status END;
  -- The inspection result after this call. "passed" is stored only beside a "clean" stored by this same call, or beside "infected".
  ni := CASE
@@ -288,7 +297,7 @@ BEGIN
    scan_engine = CASE WHEN ns IN ('clean','infected') AND ns IS DISTINCT FROM d.scan_status THEN left(btrim(p_scan_engine), 80) ELSE scan_engine END,
    scan_sha256 = CASE WHEN ns IN ('clean','infected') AND ns IS DISTINCT FROM d.scan_status THEN p_sha256 ELSE scan_sha256 END,
    scan_attempts = CASE WHEN counted THEN least(scan_attempts + 1, 12) ELSE scan_attempts END,
-   scan_last_error_code = CASE WHEN ns = 'failed' AND d.scan_status = 'pending' THEN CASE WHEN p_scan = 'error' THEN 'scanner_error' ELSE 'incomplete_inspection' END
+   scan_last_error_code = CASE WHEN ns = 'failed' AND d.scan_status = 'pending' THEN CASE WHEN p_scan = 'error' THEN 'scanner_error' WHEN p_inspection = 'passed' AND d.scan_attempts >= 12 THEN 'attempts_exhausted' ELSE 'incomplete_inspection' END
                                WHEN ns IN ('clean','infected') AND ns IS DISTINCT FROM d.scan_status THEN NULL ELSE scan_last_error_code END
   WHERE id = d.id RETURNING * INTO d;
  RETURN jsonb_build_object('ok', true, 'inspection_status', d.inspection_status, 'scan_status', d.scan_status,
@@ -444,11 +453,11 @@ SELECT pg_temp.test('D09', $t$  -- 9. every incomplete inspection counts; the ce
  PERFORM pg_temp.nd('d14', 14); PERFORM pg_temp.nd('d15', 15); PERFORM pg_temp.nd('d16', 16);
  FOR i IN 1..3 LOOP PERFORM pg_temp.eq('s', pg_temp.rc('d15', 'error', 'clean'), 'pending failed false'); PERFORM pg_temp.rq('d15'); END LOOP;   -- before Migration D this state stopped counting
  PERFORM pg_temp.eq('s', pg_temp.st('d15'), 'pending|pending|3|incomplete_inspection|f');
- FOR i IN 1..14 LOOP PERFORM pg_temp.eq('s', pg_temp.rc('d14', CASE WHEN i % 2 = 0 THEN 'passed' ELSE 'error' END, 'error'), 'pending failed false'); PERFORM pg_temp.rq('d14'); END LOOP;
- PERFORM pg_temp.eq('s', pg_temp.st('d14'), 'pending|pending|12|scanner_error|f');
+ -- revision 1: 12 attempts, queued again after each of the first 11 only (queueing after the 12th is refused, see D17); two more calls do not move the counter
+ FOR i IN 1..14 LOOP PERFORM pg_temp.eq('s', pg_temp.rc('d14', CASE WHEN i % 2 = 0 THEN 'passed' ELSE 'error' END, 'error'), 'pending failed false'); IF i < 12 THEN PERFORM pg_temp.rq('d14'); END IF; END LOOP;
+ PERFORM pg_temp.eq('s', pg_temp.st('d14'), 'pending|failed|12|scanner_error|f');
  PERFORM pg_temp.f('s', $q${U}scan_attempts=0 where id='{d14}'$q$, 'Scan attempts cannot be reset');
  PERFORM pg_temp.f('s', $q${U}scan_attempts=13 where id='{d14}'$q$, 'violates check constraint');
- PERFORM pg_temp.x('s', $q${U}scan_status='failed' where id='{d14}'$q$);
  PERFORM pg_temp.f('s', $q${U}scan_status='clean', scan_engine='x', scan_sha256=sha256, inspection_status='passed', inspection_engine='x', inspection_sha256=sha256 where id='{d14}'$q$, 'A scan verdict is final');
  PERFORM pg_temp.eq('s', pg_temp.rc('d16', 'passed', 'clean'), 'passed clean true');
  PERFORM pg_temp.eq('s', pg_temp.rc('d16', 'error', 'error', 'insp-1', 'scan-1', repeat('e',64)), 'checksum_mismatch');   -- the stored file changed: the pair is withdrawn and the attempt counted
@@ -526,6 +535,71 @@ SELECT pg_temp.test('D14', $t$  -- 14. a released document keeps every protectio
  PERFORM pg_temp.f('s', $q${U}{REL} where id='{d18}'$q$, 'A deleted document cannot be released');
  PERFORM pg_temp.eq('s', pg_temp.rc('d18', 'passed', 'clean'), 'document_removed');
  PERFORM pg_temp.f('s', $q${U}deleted_at=null where id='{d18}'$q$, 'A deleted document stays deleted');
+$t$);
+SELECT pg_temp.test('D16', $t$  -- revision 1 (D-02): an infection found while the scan status is "failed" is stored, timestamped, audited and final
+ PERFORM pg_temp.nd('d30', 30); PERFORM pg_temp.nd('d31', 31);
+ PERFORM pg_temp.eq('s', pg_temp.rc('d30', 'passed', 'error'), 'pending failed false');
+ PERFORM pg_temp.eq('s', pg_temp.rc('d30', 'passed', 'infected', 'insp-2', 'scan-2'), 'passed infected false');          -- 1. failed -> infected
+ PERFORM pg_temp.eq('s', pg_temp.st('d30'), 'passed|infected|1|-|f');
+ PERFORM pg_temp.eq('s', $q$select concat_ws('|', scan_engine, scan_sha256 = sha256, scanned_at is not null, scanned_at = inspected_at, scanned_at > now()) from public.careers_application_documents where id='{d30}'$q$, 'scan-2|t|t|t|t');
+ PERFORM pg_temp.eq('s', pg_temp.evs('d30'), 'document_inspection_passed,document_received,document_scan_failed,document_scan_infected');
+ PERFORM pg_temp.eq('s', $q$select detail->>'engine' from public.careers_application_events where application_id='{ad30}' and event_type='document_scan_infected'$q$, 'scan-2');
+ PERFORM pg_temp.eq('s', pg_temp.rc('d30', 'passed', 'clean', 'insp-3', 'scan-3'), 'passed infected false');             -- 2. a later clean verdict changes nothing
+ PERFORM pg_temp.eq('s', pg_temp.st('d30'), 'passed|infected|1|-|f');
+ PERFORM pg_temp.f('s', $q${U}scan_status='clean', scan_engine='x' where id='{d30}'$q$, 'A scan verdict is final');
+ PERFORM pg_temp.f('s', $q${U}scan_status='pending' where id='{d30}'$q$, 'A scan verdict is final');
+ PERFORM pg_temp.f('s', $q${U}scan_status='failed' where id='{d30}'$q$, 'A scan verdict is final');
+ PERFORM pg_temp.f('s', $q${U}{REL} where id='{d30}'$q$, 'violates check constraint');                                    -- 3. never released
+ PERFORM pg_temp.eq('s', pg_temp.rc('d31', 'error', 'clean'), 'pending failed false');                                   -- infection beside an incomplete inspection
+ PERFORM pg_temp.eq('s', pg_temp.rc('d31', 'error', 'infected', 'insp-2', 'scan-2'), 'pending infected false');
+ PERFORM pg_temp.eq('s', pg_temp.st('d31'), 'pending|infected|2|-|f');
+ PERFORM pg_temp.eq('s', pg_temp.rc('d31', 'passed', 'clean', 'insp-3', 'scan-3'), 'passed infected false');             -- "passed" beside the infection is stored as before; the infection stands
+ PERFORM pg_temp.f('s', $q${U}{REL} where id='{d31}'$q$, 'violates check constraint');
+ PERFORM pg_temp.f('s', $q${U}scan_status='clean', scan_engine='x', scan_sha256=sha256 where id='{d30}' or id='{d31}'$q$, 'A scan verdict is final');
+$t$);
+SELECT pg_temp.test('D17', $t$  -- revision 1 (D-03): after 12 counted attempts nothing is queued again and no new pair is stored; negatives stay recordable
+ PERFORM pg_temp.nd('d32', 32); PERFORM pg_temp.nd('d33', 33); PERFORM pg_temp.nd('d34', 34); PERFORM pg_temp.nd('d35', 35); PERFORM pg_temp.nd('d36', 36);
+ FOR i IN 1..11 LOOP                                                                                                      -- 7. below the ceiling: fail, queue again, as before
+  PERFORM pg_temp.x('s', pg_temp.rc('d32', 'error', 'error')); PERFORM pg_temp.rq('d32');
+  PERFORM pg_temp.x('s', pg_temp.rc('d33', 'error', 'error')); PERFORM pg_temp.rq('d33');
+  PERFORM pg_temp.x('s', pg_temp.rc('d34', 'error', 'error')); PERFORM pg_temp.rq('d34');
+  PERFORM pg_temp.x('s', pg_temp.rc('d35', 'error', 'error')); PERFORM pg_temp.rq('d35');
+ END LOOP;
+ PERFORM pg_temp.eq('s', pg_temp.st('d32'), 'pending|pending|11|scanner_error|f');
+ PERFORM pg_temp.eq('s', pg_temp.rc('d32', 'error', 'error'), 'pending failed false');                                   -- the 12th attempt
+ PERFORM pg_temp.eq('s', pg_temp.st('d32'), 'pending|failed|12|scanner_error|f');
+ PERFORM pg_temp.f('s', $q${U}scan_status='pending' where id='{d32}'$q$, 'The attempt ceiling is reached');               -- 4. failed -> pending refused at 12
+ PERFORM pg_temp.eq('s', pg_temp.rc('d32', 'passed', 'clean', 'insp-2', 'scan-2'), 'pending failed false');
+ PERFORM pg_temp.eq('s', pg_temp.rc('d32', 'error', 'error'), 'pending failed false');
+ PERFORM pg_temp.eq('s', pg_temp.st('d32'), 'pending|failed|12|scanner_error|f');                                         -- the counter stays at 12
+ PERFORM pg_temp.f('s', $q${U}scan_attempts=11 where id='{d32}'$q$, 'Scan attempts cannot be reset');
+ PERFORM pg_temp.eq('s', pg_temp.rc('d32', 'passed', 'infected', 'insp-3', 'scan-3'), 'passed infected false');           -- 6. an infection at the ceiling is recorded
+ PERFORM pg_temp.eq('s', pg_temp.st('d32'), 'passed|infected|12|-|f');
+ -- a pair stored by the 12th attempt itself is valid; once withdrawn, the document is pending at the ceiling
+ PERFORM pg_temp.eq('s', pg_temp.rc('d33', 'passed', 'clean'), 'passed clean true');
+ PERFORM pg_temp.eq('s', pg_temp.st('d33'), 'passed|clean|12|-|f');
+ PERFORM pg_temp.x('s', $q${U}inspection_status='pending', scan_status='pending' where id='{d33}'$q$);
+ PERFORM pg_temp.f('s', $q${U}inspection_status='passed', inspection_engine='x', inspection_sha256=sha256, scan_status='clean', scan_engine='x', scan_sha256=sha256 where id='{d33}'$q$, 'The attempt ceiling is reached');   -- 5. direct table update
+ PERFORM pg_temp.eq('s', pg_temp.rc('d33', 'passed', 'clean', 'insp-2', 'scan-2'), 'pending failed false');               -- 5. direct call of the recording function
+ PERFORM pg_temp.eq('s', pg_temp.st('d33'), 'pending|failed|12|attempts_exhausted|f');
+ PERFORM pg_temp.f('s', $q${U}scan_status='pending' where id='{d33}'$q$, 'The attempt ceiling is reached');
+ PERFORM pg_temp.f('s', $q${U}{REL} where id='{d33}'$q$, 'violates check constraint');
+ PERFORM pg_temp.eq('s', pg_temp.rc('d33', 'rejected', 'error', 'insp-3', 'scan-3'), 'rejected failed false');            -- 6. a rejection at the ceiling is recorded
+ PERFORM pg_temp.eq('s', pg_temp.rc('d33', 'rejected', 'infected', 'insp-4', 'scan-4'), 'rejected infected false');
+ PERFORM pg_temp.eq('s', pg_temp.st('d33'), 'rejected|infected|12|-|f');
+ -- pending at the ceiling: a rejection beside a clean scan, and an infection, are still stored
+ PERFORM pg_temp.eq('s', pg_temp.rc('d34', 'passed', 'clean'), 'passed clean true');
+ PERFORM pg_temp.x('s', $q${U}inspection_status='pending', scan_status='pending' where id='{d34}'$q$);
+ PERFORM pg_temp.eq('s', pg_temp.rc('d34', 'rejected', 'clean', 'insp-2', 'scan-2'), 'rejected clean false');
+ PERFORM pg_temp.f('s', $q${U}{REL} where id='{d34}'$q$, 'violates check constraint');
+ -- 7. the pair of the 12th attempt is released like any other; one failure and a retry below the ceiling behave as before
+ PERFORM pg_temp.eq('s', pg_temp.rc('d35', 'passed', 'clean'), 'passed clean true');
+ PERFORM pg_temp.x('s', $q${U}{REL} where id='{d35}'$q$);
+ PERFORM pg_temp.eq('s', pg_temp.st('d35'), 'passed|clean|12|-|t');
+ PERFORM pg_temp.eq('s', pg_temp.rc('d36', 'passed', 'error'), 'pending failed false'); PERFORM pg_temp.rq('d36');
+ PERFORM pg_temp.eq('s', pg_temp.rc('d36', 'passed', 'clean', 'insp-2', 'scan-2'), 'passed clean true');
+ PERFORM pg_temp.x('s', $q${U}{REL} where id='{d36}'$q$);
+ PERFORM pg_temp.eq('s', pg_temp.st('d36'), 'passed|clean|2|-|t');
 $t$);
 SELECT pg_temp.test('D15', $t$  -- end state: the original function text is back, structure as immediately after the migration, real records untouched
  PERFORM pg_temp.c(pg_temp.fp() = (SELECT v FROM ids WHERE k='fp1'), 'structure changed during the tests: '||pg_temp.fp());

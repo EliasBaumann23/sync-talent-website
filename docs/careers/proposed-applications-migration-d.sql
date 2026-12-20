@@ -69,14 +69,15 @@ BEGIN
   NEW.inspected_at = t;   -- a result stored now (pending -> passed | rejected, passed -> rejected)
  END IF;
  -- Check 2: malware scan. Migration D: infected is final; every result of a released document is final; before release
- -- "clean" may be replaced by "infected" or withdrawn (pending | failed), never edited in place. failed -> pending only.
+ -- "clean" may be replaced by "infected" or withdrawn (pending | failed), never edited in place. failed -> pending or
+ -- infected only (revision 1: an infection found while a scan had failed is stored, and is final like any other).
  IF OLD.scan_status = 'infected' OR OLD.released_at IS NOT NULL OR (OLD.scan_status = 'clean' AND NEW.scan_status = 'clean') THEN
   IF NEW.scan_status IS DISTINCT FROM OLD.scan_status OR NEW.scan_engine IS DISTINCT FROM OLD.scan_engine
      OR NEW.scanned_at IS DISTINCT FROM OLD.scanned_at OR NEW.scan_sha256 IS DISTINCT FROM OLD.scan_sha256 THEN
    RAISE EXCEPTION 'A scan verdict is final';
   END IF;
- ELSIF OLD.scan_status = 'failed' AND NEW.scan_status NOT IN ('failed','pending') THEN
-  RAISE EXCEPTION 'A scan verdict is final';   -- a failed scan may only be queued again, never released
+ ELSIF OLD.scan_status = 'failed' AND NEW.scan_status NOT IN ('failed','pending','infected') THEN
+  RAISE EXCEPTION 'A scan verdict is final';   -- a failed scan may only be queued again or found infected, never released
  ELSIF OLD.scan_status = 'clean' AND NEW.scan_status IN ('pending','failed') THEN
   NEW.scan_engine = NULL; NEW.scanned_at = NULL; NEW.scan_sha256 = NULL;   -- withdrawn
  ELSIF NEW.scan_status IN ('clean','infected') THEN
@@ -92,6 +93,13 @@ BEGIN
   RAISE EXCEPTION 'The two positive results are stored and withdrawn only together';
  END IF;
  IF NEW.scan_attempts < OLD.scan_attempts THEN RAISE EXCEPTION 'Scan attempts cannot be reset'; END IF;
+ -- Migration D, revision 1: the attempt ceiling. After 12 counted attempts a failed scan is not queued again and no new
+ -- pair of positive results is stored, whoever asks. Negative results stay recordable; a pair stored by the 12th
+ -- attempt itself can still be released while it is recent.
+ IF OLD.scan_attempts >= 12 AND ((OLD.scan_status = 'failed' AND NEW.scan_status = 'pending')
+    OR ((i_new OR s_new) AND NEW.inspection_status = 'passed' AND NEW.scan_status = 'clean')) THEN
+  RAISE EXCEPTION 'The attempt ceiling is reached: no further scan is queued and no positive result is stored';
+ END IF;
  -- Release.
  IF OLD.bucket = 'careers-cv' AND NEW.bucket <> 'careers-cv' THEN RAISE EXCEPTION 'A released document cannot return to quarantine'; END IF;
  IF OLD.released_at IS NOT NULL AND NEW.released_at IS DISTINCT FROM OLD.released_at THEN RAISE EXCEPTION 'A release cannot be altered'; END IF;
@@ -159,9 +167,10 @@ BEGIN
  -- The scan result after this call.
  ns := CASE
   WHEN d.scan_status = 'infected' THEN 'infected'
-  WHEN p_scan = 'infected' AND d.scan_status IN ('pending','clean') THEN 'infected'
-  WHEN d.scan_status = 'pending' AND p_scan = 'clean' AND (d.inspection_status = 'rejected' OR p_inspection = 'rejected' OR (p_inspection = 'passed' AND d.inspection_status = 'pending')) THEN 'clean'
-  WHEN d.scan_status = 'pending' THEN 'failed'   -- scanner error, or "clean" beside an incomplete inspection
+  WHEN p_scan = 'infected' AND d.scan_status IN ('pending','failed','clean') THEN 'infected'   -- revision 1: also while a scan had failed
+  WHEN d.scan_status = 'pending' AND p_scan = 'clean' AND (d.inspection_status = 'rejected' OR p_inspection = 'rejected'
+        OR (p_inspection = 'passed' AND d.inspection_status = 'pending' AND d.scan_attempts < 12)) THEN 'clean'   -- revision 1: no new pair after 12 attempts
+  WHEN d.scan_status = 'pending' THEN 'failed'   -- scanner error, "clean" beside an incomplete inspection, or the attempt ceiling
   ELSE d.scan_status END;
  -- The inspection result after this call. "passed" is stored only beside a "clean" stored by this same call, or beside "infected".
  ni := CASE
@@ -179,7 +188,7 @@ BEGIN
    scan_engine = CASE WHEN ns IN ('clean','infected') AND ns IS DISTINCT FROM d.scan_status THEN left(btrim(p_scan_engine), 80) ELSE scan_engine END,
    scan_sha256 = CASE WHEN ns IN ('clean','infected') AND ns IS DISTINCT FROM d.scan_status THEN p_sha256 ELSE scan_sha256 END,
    scan_attempts = CASE WHEN counted THEN least(scan_attempts + 1, 12) ELSE scan_attempts END,
-   scan_last_error_code = CASE WHEN ns = 'failed' AND d.scan_status = 'pending' THEN CASE WHEN p_scan = 'error' THEN 'scanner_error' ELSE 'incomplete_inspection' END
+   scan_last_error_code = CASE WHEN ns = 'failed' AND d.scan_status = 'pending' THEN CASE WHEN p_scan = 'error' THEN 'scanner_error' WHEN p_inspection = 'passed' AND d.scan_attempts >= 12 THEN 'attempts_exhausted' ELSE 'incomplete_inspection' END
                                WHEN ns IN ('clean','infected') AND ns IS DISTINCT FROM d.scan_status THEN NULL ELSE scan_last_error_code END
   WHERE id = d.id RETURNING * INTO d;
  RETURN jsonb_build_object('ok', true, 'inspection_status', d.inspection_status, 'scan_status', d.scan_status,
