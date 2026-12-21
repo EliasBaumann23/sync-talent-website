@@ -42,7 +42,7 @@ class MemoryStore implements Store {
 const pdf = (text = 'Fictional CV', pad = 0) => new TextEncoder().encode(`%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n% ${text} ${'x'.repeat(pad)}\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n`);
 const store = new MemoryStore();
 let bot: BotResult = { ok: true };
-const cfg: Config = { ...defaults, allowedOrigins: [], limits: { ...defaultLimits }, limitKey: 'local-limit-key-0123456789abcdef0123456789', maxOpenPerJob: 500, maxOpenTotal: 5000 };
+const cfg: Config = { ...defaults, allowedOrigins: [], limits: { ...defaultLimits }, limitKey: 'local-limit-key-0123456789abcdef0123456789', maxOpenPerJob: 500, maxOpenTotal: 5000, turnstileSiteKey: 'local-site-key' };
 for (const k of Object.keys(cfg.limits) as Array<keyof typeof cfg.limits>) cfg.limits[k] = { window: cfg.limits[k].window, max: 100000 };   // limits are exercised in their own tests
 const base: Deps = { db, store, cfg, verifyBot: async () => bot, log: () => {}, randomToken: () => randomBytes(32).toString('hex'), today: () => '2026-12-17' };
 let ipSeq = 0;

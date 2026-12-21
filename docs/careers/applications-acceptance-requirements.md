@@ -237,3 +237,6 @@ Constraint for the hosted acceptance run: the application history is append-only
 through the native path, so fictional applications cannot be removed from the production database back to today's
 baseline. Where the run takes place is Elias's decision (see `pre-launch-package.md`, section 2).
 
+## J. Package 5 (21 Dec 2026): locally passed, hosted open
+
+Local results in `docs/careers/package-5.md` section 2. Open for the hosted run (Package 6): Turnstile in a real browser; staff download with a real session (39, C12) and for an outsider; email delivery and domain authentication; R2 backup, verification and restore; maintenance triggered from Cloud Run; erasure and retention on hosted storage; reconciliation against real buckets; T3 to T6; all items of section I still open.

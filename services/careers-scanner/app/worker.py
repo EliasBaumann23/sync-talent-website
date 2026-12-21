@@ -5,6 +5,7 @@ admits only the scheduler's dedicated identity. One run:
   2. only then starts ClamAV, and waits until the loaded signatures are verified and recent enough
   3. leases one document at a time, downloads exactly that file through a short-lived link, checks its SHA-256,
      runs both checks, and reports the two results with the lease ticket
+  4. asks the backend to perform whatever scheduled maintenance is due (no parameter; the backend alone decides)
 
 The worker has no database or storage credential, cannot release anything, keeps no document after a report, and logs
 identifiers and codes only: never a token, a ticket or a link. Standard library only."""
@@ -23,6 +24,7 @@ RUN_BUDGET_S = 570
 DOWNLOAD_TIMEOUT_S, DOCUMENT_BUDGET_S, RESULT_TIMEOUT_S, BACKEND_TIMEOUT_S, POLL_TIMEOUT_S = 10, 36, 150, 15, 150
 PER_DOCUMENT_RESERVE_S = DOWNLOAD_TIMEOUT_S + DOCUMENT_BUDGET_S + RESULT_TIMEOUT_S + 4      # 200: a document is leased only if all of it still fits
 MAX_ANSWER_BYTES = 16_384
+MAINTAIN_TIMEOUT_S = 150                                                             # one backend invocation; it stops its own work at 135 s
 IDENTITY_HEADER = 'X-Careers-Scanner-Identity'
 
 BACKEND = re.compile(r'^https://[a-z0-9]{20}\.supabase\.co/functions/v1/careers-scanner$')
@@ -124,14 +126,28 @@ def run_once(engine, backend: Backend, budget: float = RUN_BUDGET_S, max_documen
     def done(status: int, **more) -> tuple[int, dict]:
         out.update(more); srv.log('run_finished', seconds=round(time.monotonic() - t0, 1), **{k: v for k, v in out.items() if k != 'ok'}); return status, out
 
+    def finish(status: int, **more) -> tuple[int, dict]:
+        # Last step of every run that reached the backend: ask it to perform whatever scheduled maintenance is due
+        # (emails, clean-up, retention, backups). No parameter is sent and no document is involved; the backend decides.
+        left = deadline - time.monotonic()
+        if left < 20: return done(status, maintenance='no_time', **more)
+        try: tasks = backend.call({'action': 'maintain'}, min(MAINTAIN_TIMEOUT_S, left)).get('tasks')
+        except (BackendError, IdentityUnavailable): return done(status, maintenance='unavailable', **more)
+        summary = {}
+        for job, r in (tasks.items() if isinstance(tasks, dict) else ()):
+            if not (isinstance(job, str) and re.fullmatch(r'[a-z_]{1,30}', job)): continue
+            summary[job] = ('failed' if r.get('failed') else 'ok' if r.get('ran') else 'busy') if isinstance(r, dict) else str(r)[:10]
+        if any(v in ('failed', 'error') for v in summary.values()): srv.log('maintenance_failed', **summary)
+        return done(status, maintenance=summary, **more)
+
     try: waiting = backend.call({'action': 'poll'}, POLL_TIMEOUT_S).get('waiting')
     except IdentityUnavailable: return done(503, ok=False, error='identity_unavailable')
     except BackendError as e: return done(503, ok=False, error='backend_unavailable', backend_status=e.status)
     out['waiting'] = waiting if isinstance(waiting, int) and not isinstance(waiting, bool) and waiting > 0 else 0
-    if not out['waiting']: return done(200)                       # empty queue: the engine is not started, nothing is loaded
+    if not out['waiting']: return finish(200)                     # empty queue: the engine is not started, nothing is loaded
     engine.ensure_started()
     sig = srv.ready_within(engine, deadline - reserve)
-    if not sig['usable']: return done(200, engine=sig['code'])    # nothing is leased, no attempt is counted
+    if not sig['usable']: return finish(200, engine=sig['code'])  # nothing is leased, no attempt is counted
     out['engine'] = 'ready'
     while out['leased'] < max_documents and deadline - time.monotonic() >= reserve:
         # Checked again before every lease: a verdict is only ever asked of an engine with usable signatures.
@@ -154,7 +170,7 @@ def run_once(engine, backend: Backend, budget: float = RUN_BUDGET_S, max_documen
                 if e.status not in (0, 500, 502, 503, 504): break
         out['reported' if outcome else 'unreported'] += 1
         srv.log('document_reported', request_id=lease['request_id'], document_id=lease['document_id'], outcome=outcome)
-    return done(200 if out['ok'] else 503)
+    return finish(200) if out['ok'] else done(503)
 
 
 # ---- Hosted qualification (POST /v1/qualify, only while SCANNER_QUALIFY=1) ------------------------------------------

@@ -7,7 +7,19 @@ import {
   type ActivityRecord, type AppStatus, type ConsentRecord, type CvState, type DocumentState, type Filters,
 } from './recruiter';
 
-export interface PositionOption { id: string; title: string; reference: string }
+export interface PositionOption { id: string; title: string; reference: string; slug?: string }
+// Fictional records of the hosted acceptance run are created under vacancies whose address starts with this prefix.
+// They stay visible and labelled in the lists, and are left out of every counter.
+export const TEST_SLUG_PREFIX = 'acceptance-test-';
+export const isTestPosition = (p: PositionOption | null | undefined) => !!p?.slug?.startsWith(TEST_SLUG_PREFIX);
+export type EraseReason = 'data_request' | 'consent_withdrawal' | 'manual';
+export const ERASE_PROBLEMS: Record<string, string> = {
+  forbidden: 'Only an Admin can erase an application.',
+  files_remaining: 'The stored CV could not be confirmed as deleted, so nothing was anonymized. Please try again.',
+  backup_pending: 'The backup copy of the CV could not be removed yet, so nothing was anonymized. Please try again later.',
+  refused: 'The database refused the erasure. Nothing was anonymized.',
+  unavailable: 'This application is not available.',
+};
 export interface ApplicationRow {
   id: string; reference: string; status: string; source: string; submitted_at: string; anonymized: boolean;
   first_name: string | null; last_name: string | null; location: string | null;
@@ -34,11 +46,17 @@ export interface RecruiterApi {
   /** Changes the status only if it is still `from`; otherwise reports a conflict and changes nothing. */
   changeStatus(id: string, from: string, to: AppStatus): Promise<'ok' | 'conflict'>;
   addNote(id: string, body: string): Promise<void>;
+  /** Authorizes one download of a released CV for the signed-in staff member and returns the file. Both steps are recorded. */
+  downloadCv(documentId: string): Promise<{ file: Blob; filename: string }>;
+  /** Admin only. Deletes the stored CV everywhere, then anonymizes the application. Cannot be undone. */
+  erase(applicationId: string, reason: EraseReason): Promise<void>;
+  /** Admin only. Records that the candidate withdrew the consent to be kept for future opportunities. */
+  withdrawFutureConsent(applicationId: string): Promise<void>;
 }
 
 const failed = (what: string) => new Error(`${what} could not be loaded. Please try again.`);
 const DOC_STATE = 'inspection_status,scan_status,released_at,deleted_at,created_at';
-const LIST_COLUMNS = `id,reference,status,source,submitted_at,anonymized_at,submitted_first_name,submitted_last_name,submitted_location,position:careers_jobs(id,title,reference),documents:careers_application_documents(${DOC_STATE})`;
+const LIST_COLUMNS = `id,reference,status,source,submitted_at,anonymized_at,submitted_first_name,submitted_last_name,submitted_location,position:careers_jobs(id,title,reference,slug),documents:careers_application_documents(${DOC_STATE})`;
 const quote = (token: string) => `"*${token}*"`;
 
 // Which CV rows count for each recruiter-facing label (same rules as cvState()).
@@ -56,17 +74,27 @@ function cvFilter(cv: CvState): Rule[] | null {
   }
 }
 
+const STAFF_ENDPOINT = `${(import.meta.env['VITE_SUPABASE_URL'] as string | undefined) ?? ''}/functions/v1/careers-staff`;
+const PUBLIC_KEY = (import.meta.env['VITE_SUPABASE_PUBLISHABLE_KEY'] as string | undefined) ?? '';
+
 export function supabaseRecruiterApi(client: SupabaseClient<Database>): RecruiterApi {
+  // Staff actions that need the backend: sent with the staff member's own session, which the backend verifies itself.
+  const staff = async (body: Record<string, unknown>, timeoutMs: number): Promise<Response> => {
+    const { data } = await client.auth.getSession();
+    const session = data.session?.access_token;
+    if (!session) throw new Error('Your session has ended. Please sign in again.');
+    return fetch(STAFF_ENDPOINT, { method: 'POST', headers: { 'Content-Type': 'application/json', apikey: PUBLIC_KEY, Authorization: `Bearer ${session}` }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs), cache: 'no-store', credentials: 'omit' });
+  };
   const positions = async (): Promise<PositionOption[]> => {
-    const { data, error } = await client.from('careers_jobs').select('id,title,reference').order('title').limit(1000);
+    const { data, error } = await client.from('careers_jobs').select('id,title,reference,slug').order('title').limit(1000);
     if (error) throw failed('Positions');
     return data;
   };
   return {
     positions,
-    // One counting request per status, answered from the status index; no candidate information is read.
+    // One counting request per status; no candidate information is read. Fictional acceptance-test records are not counted.
     async counts() {
-      const results = await Promise.all(APPLICATION_STATUSES.map((status) => client.from('careers_applications').select('id', { count: 'exact', head: true }).eq('status', status)));
+      const results = await Promise.all(APPLICATION_STATUSES.map((status) => client.from('careers_applications').select('id,job:careers_jobs!inner(slug)', { count: 'exact', head: true }).eq('status', status).not('job.slug', 'like', `${TEST_SLUG_PREFIX}%`)));
       const totals = {} as Record<AppStatus, number>;
       APPLICATION_STATUSES.forEach((status, i) => {
         const result = results[i];
@@ -113,7 +141,7 @@ export function supabaseRecruiterApi(client: SupabaseClient<Database>): Recruite
     async detail(id) {
       if (!isUuid(id)) return null;
       const main = await client.from('careers_applications')
-        .select('id,reference,status,source,language,match_status,submitted_at,updated_at,status_changed_at,anonymized_at,retention_until,candidate_id,submitted_first_name,submitted_last_name,submitted_email,submitted_phone,submitted_location,submitted_position,submitted_linkedin_url,comments,position:careers_jobs(id,title,reference),candidate:careers_candidates!careers_applications_candidate_id_fkey(id,retention_class,retention_until,talent_pool,merged_into,anonymized_at)')
+        .select('id,reference,status,source,language,match_status,submitted_at,updated_at,status_changed_at,anonymized_at,retention_until,candidate_id,submitted_first_name,submitted_last_name,submitted_email,submitted_phone,submitted_location,submitted_position,submitted_linkedin_url,comments,position:careers_jobs(id,title,reference,slug),candidate:careers_candidates!careers_applications_candidate_id_fkey(id,retention_class,retention_until,talent_pool,merged_into,anonymized_at)')
         .eq('id', id).maybeSingle();
       if (main.error) throw failed('This application');
       if (!main.data) return null;
@@ -151,6 +179,38 @@ export function supabaseRecruiterApi(client: SupabaseClient<Database>): Recruite
     async addNote(id, body) {
       const { error } = await client.from('careers_application_notes').insert({ application_id: id, body: body.trim() } as never);
       if (error) throw new Error('The note could not be saved. Please try again.');
+    },
+    async downloadCv(documentId) {
+      const problem = new Error('The CV could not be downloaded. It may no longer be available. Please try again.');
+      let res: Response;
+      try {
+        const granted = await staff({ action: 'grant', document_id: documentId }, 20_000);
+        const body = (await granted.json().catch(() => null)) as { ok?: boolean; token?: string } | null;
+        if (!granted.ok || !body?.ok || typeof body.token !== 'string') throw problem;
+        res = await staff({ action: 'download', token: body.token }, 120_000);
+      } catch (e) { throw e instanceof Error && e.message.startsWith('Your session') ? e : problem; }
+      if (!res.ok || !(res.headers.get('content-type') ?? '').startsWith('application/pdf')) throw problem;
+      const name = /filename="([A-Za-z0-9._-]{1,80})"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? 'CV.pdf';
+      return { file: await res.blob(), filename: name };
+    },
+    async erase(applicationId, reason) {
+      let res: Response;
+      try { res = await staff({ action: 'erase', application_id: applicationId, reason }, 120_000); } catch (e) { throw e instanceof Error && e.message.startsWith('Your session') ? e : new Error('The erasure could not be completed. Please try again.'); }
+      const body = (await res.json().catch(() => null)) as { ok?: boolean; code?: string } | null;
+      if (!res.ok || !body?.ok) throw new Error(ERASE_PROBLEMS[body?.code ?? ''] ?? 'The erasure could not be completed. Please try again.');
+    },
+    // Written with the Admin's own session: the database accepts only a withdrawal, recorded by staff, from an Admin,
+    // stamps who recorded it and adds the history entry. The retention date is recalculated by the daily retention run.
+    async withdrawFutureConsent(applicationId) {
+      const problem = new Error('The withdrawal could not be recorded. Your role may not allow this change.');
+      const app = await client.from('careers_applications').select('id,candidate_id,language').eq('id', applicationId).maybeSingle();
+      if (app.error || !app.data) throw problem;
+      const scope = app.data.candidate_id ? `application_id.eq.${applicationId},candidate_id.eq.${app.data.candidate_id}` : `application_id.eq.${applicationId}`;
+      const last = await client.from('careers_consents').select('action,notice_id,language').eq('purpose', 'talent_pool').or(scope).order('recorded_at', { ascending: false }).limit(1);
+      const latest = last.data?.[0];
+      if (last.error || !latest || latest.action !== 'granted') throw new Error('No consent for future opportunities is in force for this application.');
+      const { error } = await client.from('careers_consents').insert({ application_id: applicationId, candidate_id: app.data.candidate_id, purpose: 'talent_pool', action: 'withdrawn', notice_id: latest.notice_id, language: latest.language, provenance: 'staff_recorded' } as never);
+      if (error) throw problem;
     },
   };
 }

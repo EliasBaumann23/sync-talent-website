@@ -1,12 +1,13 @@
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/skeleton';
 import { control } from '@/components/careers/Common';
 import {
   actorLabel, candidateName, consentLabels, consentSummary, currentDocument, cvState, describeEvent, formatBytes, formatDate, formatDateTime, safeProfileLink, sourceLabel,
 } from '@/lib/careers/recruiter';
-import type { ApplicationDetail } from '@/lib/careers/recruiter-data';
+import { isTestPosition, type ApplicationDetail, type DocumentMeta, type EraseReason } from '@/lib/careers/recruiter-data';
 import { APPS_KEY, useRecruiter } from './context';
 import { CvBadge, StatusBadge, StatusControl } from './StatusControl';
 
@@ -45,6 +46,7 @@ function Detail({ app }: { app: ApplicationDetail }) {
         <p className="text-xs text-muted-foreground">{app.reference}</p>
         <h1 className="mt-2 break-words text-3xl">{name}</h1>
         <p className="mt-2 break-words text-muted-foreground">{app.position ? `${app.position.title} (${app.position.reference})` : 'Position not available'}</p>
+        {isTestPosition(app.position) && <p role="note" className="mt-5 border-l-2 border-accent pl-4 text-sm" data-testid="app-test-record">Acceptance-test record with fictional data. It is not included in the application counters.</p>}
         {anonymized && <p role="note" className="mt-5 border-l-2 border-accent pl-4 text-sm">This application was anonymized on {formatDate(app.anonymized_at ?? '')}. Personal information has been removed and the record can no longer be changed.</p>}
         <div className="mt-6 grid gap-6 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
           <Facts items={[
@@ -79,12 +81,12 @@ function Detail({ app }: { app: ApplicationDetail }) {
                   <p className="break-words font-medium">{doc.original_filename}</p>
                   <p className="mt-1 text-xs text-muted-foreground">{doc.detected_type.toUpperCase()} · {formatBytes(doc.size_bytes)} · received {formatDate(doc.created_at)}{doc === cv ? '' : ' · earlier version'}</p>
                 </div>
-                <CvBadge state={cvState(doc)} />
+                <div className="flex flex-wrap items-center gap-4"><CvBadge state={cvState(doc)} />{!anonymized && cvState(doc) === 'available' && <DownloadCv app={app} doc={doc} />}</div>
               </li>
             ))}
           </ul>
         )}
-        <p className="mt-4 text-sm text-muted-foreground">Secure document downloads are not available yet.</p>
+        <p className="mt-4 text-sm text-muted-foreground">A CV can be downloaded only after it passed both security checks. Every download is recorded in the activity history with the staff member and the time.</p>
       </Section>
 
       <Notes app={app} anonymized={anonymized} />
@@ -130,7 +132,8 @@ function Detail({ app }: { app: ApplicationDetail }) {
             ['Retention category (candidate)', app.candidate ? retentionClass[app.candidate.retention_class] ?? 'Other' : 'No candidate record linked'],
           ]} />
         </div>
-        <p className="mt-4 text-xs text-muted-foreground">Read-only. Dates shown are the ones recorded in the database; no deletion date is calculated here.</p>
+        <p className="mt-4 text-xs text-muted-foreground">Dates shown are the ones recorded in the database. The retention date is recalculated once a day; when it is reached, the CV is deleted and the application is anonymized automatically, except for Hired and Legal hold.</p>
+        <PrivacyActions app={app} anonymized={anonymized} />
       </Section>
 
       <Section title="Other applications by this candidate">
@@ -146,6 +149,81 @@ function Detail({ app }: { app: ApplicationDetail }) {
         )}
       </Section>
     </article>
+  );
+}
+
+function DownloadCv({ app, doc }: { app: ApplicationDetail; doc: DocumentMeta }) {
+  const { api } = useRecruiter();
+  const qc = useQueryClient();
+  const get = useMutation({
+    mutationFn: () => api.downloadCv(doc.id),
+    onSuccess: ({ file, filename }) => {
+      // The file is handed to the browser from memory; no address of the stored document exists on this page.
+      const link = document.createElement('a'), address = URL.createObjectURL(file);
+      link.href = address; link.download = filename; link.rel = 'noopener';
+      document.body.appendChild(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(address), 60_000);
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: [APPS_KEY, 'detail', app.id] }),
+  });
+  return (
+    <span className="inline-flex flex-col items-start gap-1">
+      <Button size="sm" variant="outline" disabled={get.isPending} onClick={() => get.mutate()} aria-label={`Download CV of application ${app.reference}`}>{get.isPending ? 'Preparing…' : 'Download CV'}</Button>
+      {get.error && <span role="alert" className="max-w-xs text-xs text-destructive">{get.error.message}</span>}
+    </span>
+  );
+}
+
+const eraseReasons: Array<[EraseReason, string]> = [['data_request', 'The candidate asked for their data to be deleted'], ['consent_withdrawal', 'The candidate withdrew the recruitment consent'], ['manual', 'Other documented reason']];
+function PrivacyActions({ app, anonymized }: { app: ApplicationDetail; anonymized: boolean }) {
+  const { api, role } = useRecruiter();
+  const qc = useQueryClient();
+  const [open, setOpen] = useState<'erase' | 'withdraw' | null>(null);
+  const [reason, setReason] = useState<EraseReason>('data_request');
+  const [typed, setTyped] = useState('');
+  const refresh = () => qc.invalidateQueries({ queryKey: [APPS_KEY] });
+  const erase = useMutation({ mutationFn: () => api.erase(app.id, reason), onSuccess: () => setOpen(null), onSettled: refresh });
+  const withdraw = useMutation({ mutationFn: () => api.withdrawFutureConsent(app.id), onSuccess: () => setOpen(null), onSettled: refresh });
+  if (anonymized || role !== 'admin') return null;
+  const future = consentSummary(app.consents, 'talent_pool').state === 'granted';
+  const held = app.status === 'hired' || app.candidate?.retention_class === 'hired' || app.candidate?.retention_class === 'legal_hold';
+  const busy = erase.isPending || withdraw.isPending;
+  const close = () => { if (!busy) { setOpen(null); setTyped(''); erase.reset(); withdraw.reset(); } };
+  return (
+    <div className="mt-8 border-t border-border pt-6" data-testid="app-privacy-actions">
+      <h3 className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">Privacy requests (Admin)</h3>
+      <div className="mt-3 flex flex-wrap gap-3">
+        {future && <Button size="sm" variant="outline" onClick={() => setOpen('withdraw')}>Record withdrawal of future-opportunities consent</Button>}
+        <Button size="sm" variant="outline" className="border-destructive text-destructive" onClick={() => setOpen('erase')}>Erase this application</Button>
+      </div>
+      <Dialog open={open === 'withdraw'} onOpenChange={(o) => { if (!o) close(); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Record consent withdrawal</DialogTitle>
+            <DialogDescription>Records that the candidate no longer agrees to be kept for future opportunities. The record is permanent and appears in the activity history. The retention date is recalculated by the next daily run; this application itself stays in its recruitment process.</DialogDescription>
+          </DialogHeader>
+          {withdraw.error && <p role="alert" className="text-sm text-destructive">{withdraw.error.message}</p>}
+          <div className="flex flex-wrap gap-3"><Button disabled={busy} onClick={() => withdraw.mutate()}>{withdraw.isPending ? 'Saving…' : 'Record withdrawal'}</Button><Button variant="outline" disabled={busy} onClick={close}>Cancel</Button></div>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={open === 'erase'} onOpenChange={(o) => { if (!o) close(); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Erase this application</DialogTitle>
+            <DialogDescription>The CV is deleted from storage and from the backup, and the application is anonymized: name, contact details, comments and notes are removed. The candidate record is anonymized too when no other application depends on it. This cannot be undone.</DialogDescription>
+          </DialogHeader>
+          {held && <p role="note" className="border-l-2 border-accent pl-4 text-sm">This application is marked Hired or Legal hold. Erase it only when the obligation to keep it has ended.</p>}
+          <label className="flex flex-col gap-2 text-sm font-medium">Reason
+            <select className={control} value={reason} onChange={(e) => setReason(e.target.value as EraseReason)}>{eraseReasons.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
+          </label>
+          <label className="flex flex-col gap-2 text-sm font-medium">Type the application reference to confirm ({app.reference})
+            <input className={control} value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" />
+          </label>
+          {erase.error && <p role="alert" className="text-sm text-destructive">{erase.error.message}</p>}
+          <div className="flex flex-wrap gap-3"><Button variant="destructive" disabled={busy || typed.trim() !== app.reference} onClick={() => erase.mutate()}>{erase.isPending ? 'Erasing…' : 'Erase permanently'}</Button><Button variant="outline" disabled={busy} onClick={close}>Cancel</Button></div>
+        </DialogContent>
+      </Dialog>
+    </div>
   );
 }
 

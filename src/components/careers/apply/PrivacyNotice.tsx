@@ -2,7 +2,7 @@ import type { Lang, PrivacyNoticeContent } from '@/lib/careers/application';
 import { copy } from '@/lib/careers/application-copy';
 import { TextContent } from '@/components/careers/Common';
 
-// Shows an approved notice supplied by the server in a later package. Without one it states that no notice is in effect.
+// Shows a published, approved notice (src/lib/careers/privacy-notices.ts). Without one it states that no notice is in effect.
 export function PrivacyNotice({ lang, notice }: { lang: Lang; notice: PrivacyNoticeContent | null }) {
   const t = copy[lang];
   return (

@@ -21,4 +21,7 @@ C
 nix shell nixpkgs#postgrest -c postgrest $D/postgrest.conf > $D/postgrest.log 2>&1 &
 PG=$!; trap 'kill $PG 2>/dev/null || true' EXIT
 for i in $(seq 1 60); do curl -sf http://127.0.0.1:3999/ >/dev/null 2>&1 && break; sleep 0.5; done
-cd "$REPO" && JWT_SECRET="$SECRET" bun run "$HERE/integration.ts"
+cd "$REPO"; RC=0
+if [ "${ONLY:-}" != "package5" ]; then JWT_SECRET="$SECRET" bun run "$HERE/integration.ts" || RC=1; fi
+echo; echo "== Package 5"; JWT_SECRET="$SECRET" bun run "$HERE/package5.ts" || RC=1
+exit $RC

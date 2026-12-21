@@ -34,6 +34,7 @@ class Mock:
         self.queue, self.docs, self.calls, self.results, self.meta, self.downloads = [], {}, [], [], [], []
         self.flavor, self.audience, self.poll_delay, self.result_status, self.lease_over = 'Google', None, 0, [], {}
         self.tokens, self.tickets, self.links = set(), set(), set()
+        self.maintains, self.tasks, self.maintain_status = [], {}, 200
         mock = self
 
         class H(BaseHTTPRequestHandler):
@@ -56,6 +57,9 @@ class Mock:
                 self._send(200, d['bytes'][:-5] if d['mode'] == 'short' else d['bytes'] + b'xxxxx' if d['mode'] == 'long' else d['bytes'])
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)) or b'{}'); auth = self.headers.get('X-Careers-Scanner-Identity') or ''; assert not self.headers.get('Authorization')
+                if body.get('action') == 'maintain':
+                    mock.maintains.append(body)
+                    return self._send(mock.maintain_status, json.dumps({'ok': True, 'tasks': mock.tasks}).encode())
                 mock.calls.append({'action': body.get('action'), 'auth': auth, 'path': self.path, 'at': time.monotonic()})
                 if body.get('action') == 'poll':
                     time.sleep(mock.poll_delay); return self._send(200, json.dumps({'ok': True, 'waiting': min(10, len(mock.queue)), 'released': 0}).encode())
@@ -116,7 +120,7 @@ ENGINE_EVENTS = {'signature_update', 'signatures_verified', 'engine_ready', 'eng
 mock = Mock(); svc = start(mock)
 s1, b1, t1 = call(svc, 'POST', '/v1/run', body=b'{}'); s2, b2, t2 = call(svc, 'POST', '/v1/run'); ev = events(svc)
 check(f'W1 [MOCK BACKEND] empty queue: the run asks once and ends; the scanning engine is NOT started (no clamd process, no socket, no signature update, no engine event). Measured locally: process start {svc["boot"]} s, first run {t1} s, second {t2} s',
-      (s1, s2) == (200, 200) and b1 == {'ok': True, 'waiting': 0, 'engine': 'not_started', 'leased': 0, 'reported': 0, 'unreported': 0} and b2 == b1 and children(svc) == [] and not os.path.exists(os.path.join(svc['run'], 'clamd.sock'))
+      (s1, s2) == (200, 200) and b1 == {'ok': True, 'waiting': 0, 'engine': 'not_started', 'leased': 0, 'reported': 0, 'unreported': 0, 'maintenance': {}} and b2 == b1 and children(svc) == [] and not os.path.exists(os.path.join(svc['run'], 'clamd.sock'))
       and not [e for e in ev if e['event'] in ENGINE_EVENTS] and [c['action'] for c in mock.calls] == ['poll', 'poll'], f'{s1} {b1} {s2} {b2} children={children(svc)} {[e["event"] for e in ev]} {[c["action"] for c in mock.calls]}')
 m = mock.meta[0] if mock.meta else {}
 check('W2 [MOCK metadata server] identity: one token request with the Metadata-Flavor header, for exactly the backend address as audience, format=full; the token is cached and sent in its own header (never "Authorization") with every backend call; no key file or secret is configured',
@@ -220,6 +224,12 @@ check('W16 [real ClamAV, real qpdf, MOCK BACKEND] qualification run: reports the
       and len({x['auth'] for x in mock.calls[:3]}) == 1 and mock.calls[3]['auth'] != mock.calls[0]['auth'] and c['engine']['ok'] and (c['synthetic_clean_pdf']['pdf'], c['synthetic_clean_pdf']['scan']) == ('passed', 'clean')
       and c['synthetic_pdf_with_active_content']['pdf'] == 'rejected' and c['antivirus_test_string']['scan'] == 'infected' and c['antivirus_test_string_in_pdf']['scan'] == 'infected' and c['resources']['service_peak_mb'] > 5
       and not [t for t in mock.tokens if t in qtext] and 'lease' not in [x['action'] for x in mock.calls] and len(qtext) < 16000, qtext[:1500])
+mock.reset(); mock.maintains.clear(); mock.tasks = {'email_retry': {'ran': True, 'processed': 2, 'failed': 0}, 'cv_backup': {'ran': True, 'processed': 0, 'failed': 1}, 'retention_check': 'deferred', 'upload_cleanup': {'ran': False}, 'Bad Name': {'ran': True}}
+st, o = worker.run_once(eng, be); sent = list(mock.maintains); mock.maintain_status = 500; st2, o2 = worker.run_once(eng, be); mock.maintain_status = 200; mock.tasks = {}
+st3, o3 = worker.run_once(eng, be, budget=10)
+check('W18 [MOCK BACKEND] maintenance trigger: every run ends by asking the backend once, with no parameter; the answer is reduced to a status per process; a failing or unreachable maintenance call never fails the run; no time left: not asked',
+      (st, o['maintenance']) == (200, {'email_retry': 'ok', 'cv_backup': 'failed', 'retention_check': 'deferred', 'upload_cleanup': 'busy'}) and sent == [{'action': 'maintain'}]
+      and (st2, o2['maintenance']) == (200, 'unavailable') and (st3, o3['maintenance']) == (200, 'no_time'), f'{st} {o} {sent} {st2} {o2} {st3} {o3}')
 eng.stop()
 svc = start(mock); s1, _, _ = call(svc, 'POST', '/v1/qualify'); stop(svc); svc = start(mock, {'SCANNER_QUALIFY': '1'}); mock.reset(); s2, b2, _ = call(svc, 'POST', '/v1/qualify'); s3, _, _ = call(svc, 'GET', '/v1/qualify'); stop(svc)
 check('W17 [real service] the qualification endpoint does not exist (404) unless the service was deployed with SCANNER_QUALIFY=1; with it, POST /v1/qualify answers the complete report (the mock backend accepts every token, so the three refusal checks cannot pass here: hosted only)',

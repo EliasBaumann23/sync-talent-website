@@ -6,6 +6,7 @@ import { SiteLayout } from '@/components/site/SiteLayout';
 import { Loading } from '@/components/careers/Common';
 import { LanguageSwitch } from '@/components/careers/apply/ApplyShell';
 import { PrivacyNotice } from '@/components/careers/apply/PrivacyNotice';
+import { noticeInForce } from '@/lib/careers/privacy-notices';
 import { pageHead } from '@/lib/seo';
 
 export const Route = createFileRoute('/careers/privacy')({
@@ -26,7 +27,7 @@ function Page() {
   );
 }
 
-// No approved notice exists yet, so none is shown. A later package supplies the approved version from the server.
+// Shows the published version in force for the chosen language. Until an approved text is published, none is shown.
 function Notice() {
   const [lang, setLang] = useState<Lang>(() => initialLanguage([], browserLanguages()));
   return (
@@ -36,7 +37,7 @@ function Notice() {
           <Link to="/careers" className="min-w-0 text-sm text-ink-muted underline-offset-4 hover:text-navy hover:underline">← {copy[lang].back}</Link>
           <LanguageSwitch lang={lang} onChange={setLang} />
         </div>
-        <PrivacyNotice lang={lang} notice={null} />
+        <PrivacyNotice lang={lang} notice={noticeInForce(lang)} />
       </div>
     </div>
   );

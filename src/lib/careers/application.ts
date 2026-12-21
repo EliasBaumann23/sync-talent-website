@@ -129,6 +129,7 @@ export interface PrivacyNoticeContent {
   purposes: ConsentPurpose[];
   body: string;
 }
+export type SubmitStage = 'preparing' | 'uploading' | 'finishing';
 export interface ApplicationSubmission {
   slug: string;
   language: Lang;
@@ -136,6 +137,10 @@ export interface ApplicationSubmission {
   cv: File;
   consents: { recruitment: true; futureOpportunities: boolean; additional: Record<string, boolean> };
   privacyNoticeVersion: string | null;
+  /** One-time result of the security verification shown in the form; null where the form has none (previews). */
+  verificationToken: string | null;
+  onProgress?: (stage: SubmitStage, percent: number) => void;
 }
-export type SubmissionResult = { ok: true; reference: string | null } | { ok: false; reason: 'temporary' | 'closed' | 'disabled' };
+export type FailureReason = 'temporary' | 'closed' | 'disabled' | 'noticeChanged' | 'cvRejected' | 'tooMany' | 'verification';
+export type SubmissionResult = { ok: true; reference: string | null } | { ok: false; reason: FailureReason };
 export type SubmitApplication = (submission: ApplicationSubmission) => Promise<SubmissionResult>;

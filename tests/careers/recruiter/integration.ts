@@ -4,7 +4,7 @@ import { createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '@/integrations/supabase/types';
-import { supabaseRecruiterApi } from '@/lib/careers/recruiter-data';
+import { isTestPosition, supabaseRecruiterApi } from '@/lib/careers/recruiter-data';
 import { consentSummary, emptyFilters, type Filters } from '@/lib/careers/recruiter';
 
 const ids = JSON.parse(readFileSync('/tmp/careers-sql/ids.json', 'utf8').trim()) as Record<string, string>;
@@ -180,6 +180,32 @@ await check('01/30 Without a session nothing is readable or writable', async () 
   await refused(() => api.detail(ids['a1'] ?? ''), 'detail');
   await refused(() => api.changeStatus(ids['a1'] ?? '', 'new', 'in_review'), 'status');
   await refused(() => api.addNote(ids['a1'] ?? '', 'x'), 'note');
+});
+
+// ---- Package 5: fictional acceptance-test records and consent withdrawal ----
+const psql = (q: string) => { const r = Bun.spawnSync(['psql', '-h', '/tmp/careers-sql', '-p', '5499', '-U', 'postgres', '-qAt', '-v', 'ON_ERROR_STOP=1', '-c', q]); if (r.exitCode !== 0) throw new Error(r.stderr.toString().slice(0, 300)); return r.stdout.toString().trim(); };
+await check('P1 Fictional acceptance-test applications are listed and labelled but never counted', async () => {
+  const before = await admin.counts();
+  const t = psql(`SET ROLE service_role;
+    WITH j AS (INSERT INTO public.careers_jobs(slug,title,function,employment_type,work_model,country,location_display,summary,about_opportunity,mandate,responsibilities,candidate_profile,opportunity_offers,client_visibility,public_company_description,status,application_method,reference)
+      SELECT 'acceptance-test-fictional',title||' T',function,employment_type,work_model,country,location_display,summary,about_opportunity,mandate,responsibilities,candidate_profile,opportunity_offers,client_visibility,public_company_description,status,application_method,'T-'||reference FROM public.careers_jobs WHERE id='${ids['job1']}' RETURNING id)
+    INSERT INTO public.careers_applications(job_id,candidate_id,match_status,status,language,source,submitted_first_name,submitted_last_name,submitted_email) SELECT id,(SELECT candidate_id FROM public.careers_applications WHERE id='${ids['a2']}'),'new','new','en','manual','Test','Fictional','t@example.invalid' FROM j RETURNING id;`).split('\n').pop() ?? '';
+  psql(`SET ROLE service_role; INSERT INTO public.careers_consents(application_id,purpose,action,notice_id,language,provenance) SELECT '${t}','talent_pool','granted',id,'en','web_form' FROM public.careers_privacy_notices LIMIT 1;`);
+  ids['t1'] = t;
+  eq(await admin.counts(), before, 'counters');
+  const listed = (await admin.list(emptyFilters, page)).rows.find((r) => r.id === t);
+  eq([!!listed, isTestPosition(listed?.position), isTestPosition((await admin.detail(t))?.position), isTestPosition((await admin.detail(ids['a1'] ?? ''))?.position)], [true, true, true, false], 'label');
+});
+await check('P2 Withdrawal of the future-opportunities consent: Admin only, only while that consent is in force, recorded by the database with the Admin as author and in the history', async () => {
+  const t = ids['t1'] ?? '';
+  await refused(() => editor.withdrawFutureConsent(t), 'editor');
+  await refused(() => admin.withdrawFutureConsent(ids['a4'] ?? ''), 'no consent recorded');
+  await admin.withdrawFutureConsent(t);
+  const d = await admin.detail(t);
+  eq(consentSummary(d?.consents ?? [], 'talent_pool').state, 'withdrawn', 'state');
+  eq(psql(`SELECT recorded_by||'|'||provenance||'|'||(candidate_id IS NOT NULL) FROM public.careers_consents WHERE application_id='${t}' AND action='withdrawn'`), `${users.admin}|staff_recorded|true`, 'author');
+  eq(d?.events.some((e) => e.event_type === 'consent_withdrawn' && e.actor_user_id === users.admin), true, 'history');
+  await refused(() => admin.withdrawFutureConsent(t), 'second withdrawal');
 });
 
 for (const [name, ok, detail] of results) console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : `\n      ${detail}`}`);

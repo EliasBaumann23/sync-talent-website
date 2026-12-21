@@ -127,5 +127,32 @@ export function fixtureApi({ role, empty, conflictNext }: FixtureOptions): Recru
       app.notes.push({ id: uuid(70000 + ++counter), body: body.trim(), author_user_id: me, created_at: now });
       app.events.unshift({ id: uuid(60000 + ++counter), event_type: 'note_added', detail: { note_id: 'hidden' }, actor_user_id: me, created_at: now });
     },
+    async downloadCv(documentId) {
+      await pause();
+      const app = apps.find((a) => a.documents.some((d) => d.id === documentId));
+      const doc = app?.documents.find((d) => d.id === documentId);
+      if (!app || !doc || app.anonymized_at || cvState(doc) !== 'available') throw new Error('The CV could not be downloaded. It may no longer be available. Please try again.');
+      const now = new Date().toISOString();
+      app.events.unshift({ id: uuid(60000 + ++counter), event_type: 'cv_download_started', detail: {}, actor_user_id: me, created_at: now }, { id: uuid(60000 + ++counter), event_type: 'cv_download_authorized', detail: {}, actor_user_id: me, created_at: now });
+      return { file: new Blob(['%PDF-1.4\n% FICTIONAL preview document\n%%EOF\n'], { type: 'application/pdf' }), filename: `CV-${app.reference}.pdf` };
+    },
+    async erase(id) {
+      await pause();
+      const app = apps.find((a) => a.id === id);
+      if (role !== 'admin') throw new Error('Only an Admin can erase an application.');
+      if (!app || app.anonymized_at) return;
+      const now = new Date().toISOString();
+      Object.assign(app, { anonymized_at: now, updated_at: now, first_name: null, last_name: null, email: null, phone: null, location: null, current_position: null, linkedin_url: null, comments: null, notes: [] });
+      app.documents.forEach((d) => { d.deleted_at ??= now; d.original_filename = 'removed'; });
+      app.events.unshift({ id: uuid(60000 + ++counter), event_type: 'anonymized', detail: {}, actor_user_id: me, created_at: now });
+    },
+    async withdrawFutureConsent(id) {
+      await pause();
+      const app = apps.find((a) => a.id === id);
+      if (role !== 'admin' || !app) throw new Error('The withdrawal could not be recorded. Your role may not allow this change.');
+      const now = new Date().toISOString();
+      app.consents.push({ purpose: 'talent_pool', action: 'withdrawn', recorded_at: now, provenance: 'staff_recorded', notice_version: app.consents.find((c) => c.purpose === 'talent_pool')?.notice_version ?? null });
+      app.events.unshift({ id: uuid(60000 + ++counter), event_type: 'consent_withdrawn', detail: { purpose: 'talent_pool' }, actor_user_id: me, created_at: now });
+    },
   };
 }

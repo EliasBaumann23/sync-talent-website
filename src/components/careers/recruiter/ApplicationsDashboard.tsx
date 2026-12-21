@@ -27,6 +27,7 @@ function Problem({ children, retry }: { children: ReactNode; retry: () => void }
 }
 const Rows = ({ n }: { n: number }) => <div role="status" aria-label="Loading applications" className="space-y-3 py-4">{Array.from({ length: n }, (_, i) => <Skeleton key={i} className="h-10 w-full" />)}</div>;
 
+import { isTestPosition } from '@/lib/careers/recruiter-data';
 export function ApplicationsDashboard() {
   const { api } = useRecruiter();
   const qc = useQueryClient();
@@ -151,7 +152,7 @@ function TableView({ filters }: { filters: Filters }) {
                 {rows.map((row) => (
                   <TableRow key={row.id}>
                     <TableCell className="max-w-56 font-medium"><LinkTo id={row.id} className="break-words underline-offset-4 hover:underline">{name(row)}</LinkTo><span className="block text-xs font-normal text-muted-foreground">{row.reference}</span></TableCell>
-                    <TableCell className="max-w-56 break-words">{row.position?.title ?? '—'}</TableCell>
+                    <TableCell className="max-w-56 break-words">{row.position?.title ?? '—'}{isTestPosition(row.position) ? ' · Acceptance test' : ''}</TableCell>
                     <TableCell className="max-w-40 break-words">{row.location || '—'}</TableCell>
                     <TableCell><StatusBadge status={row.status} /></TableCell>
                     <TableCell><CvBadge state={row.cv} /></TableCell>
@@ -169,7 +170,7 @@ function TableView({ filters }: { filters: Filters }) {
                 <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3">
                   <div className="min-w-0">
                     <LinkTo id={row.id} className="break-words font-medium underline-offset-4 hover:underline">{name(row)}</LinkTo>
-                    <p className="mt-1 break-words text-sm text-muted-foreground">{row.position?.title ?? '—'}{row.location ? ` · ${row.location}` : ''}</p>
+                    <p className="mt-1 break-words text-sm text-muted-foreground">{row.position?.title ?? '—'}{isTestPosition(row.position) ? ' · Acceptance test' : ''}{row.location ? ` · ${row.location}` : ''}</p>
                   </div>
                   <StatusBadge status={row.status} />
                 </div>
@@ -227,7 +228,7 @@ function KanbanColumn({ status, filters, onProblem }: { status: AppStatus; filte
               return (
                 <li key={row.id} className="rounded-md border border-border bg-background p-3 text-sm">
                   <p className="break-words font-medium">{name}</p>
-                  <p className="mt-1 break-words text-xs text-muted-foreground">{row.position?.title ?? '—'}</p>
+                  <p className="mt-1 break-words text-xs text-muted-foreground">{row.position?.title ?? '—'}{isTestPosition(row.position) ? ' · Acceptance test' : ''}</p>
                   <div className="mt-2 flex flex-wrap items-center justify-between gap-2"><time className="text-xs text-muted-foreground" dateTime={row.submitted_at}>{formatDate(row.submitted_at)}</time><CvBadge state={row.cv} /></div>
                   <div className="mt-3 flex flex-wrap items-start gap-2">
                     <Button asChild variant="outline" size="sm"><LinkTo id={row.id} aria-label={`Open application of ${name}`}>Open</LinkTo></Button>

@@ -4,17 +4,34 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
   emptyValues, fieldOrder, limits, normalize, validateApplication,
-  type ApplicationValues, type ConsentPurpose, type ErrorCode, type FieldErrors, type FieldKey, type Lang, type SubmitApplication,
+  type ApplicationValues, type ConsentPurpose, type ErrorCode, type FailureReason, type FieldErrors, type FieldKey, type Lang, type SubmitApplication, type SubmitStage,
 } from '@/lib/careers/application';
 import { copy, type Copy } from '@/lib/careers/application-copy';
 import { CvPicker } from './CvPicker';
+import { Verification } from './Verification';
 
-type Phase = { kind: 'form' } | { kind: 'submitting' } | { kind: 'failed'; reason: 'temporary' | 'closed' | 'disabled' } | { kind: 'done'; reference: string | null };
+type Phase = { kind: 'form' } | { kind: 'submitting' } | { kind: 'failed'; reason: FailureReason | 'verificationNeeded' } | { kind: 'done'; reference: string | null };
 const inputClass = 'mt-2 w-full min-w-0 rounded-sm border border-hairline bg-white px-4 py-3 text-sm text-navy focus:border-turquoise focus:outline-none focus-visible:ring-2 focus-visible:ring-turquoise/40 aria-invalid:border-destructive disabled:opacity-60';
 const labelClass = 'block text-[11px] font-semibold uppercase tracking-[0.16em] text-ink-muted';
 
 function message(t: Copy, field: FieldKey, code: ErrorCode): string {
   return t.errors[code].replace('{n}', field === 'cv' || field === 'consent' ? '' : String(limits[field]));
+}
+
+function failureText(t: Copy, reason: FailureReason | 'verificationNeeded'): string {
+  switch (reason) {
+    case 'closed': return t.closed;
+    case 'disabled': return t.disabled;
+    case 'noticeChanged': return t.noticeChanged;
+    case 'cvRejected': return t.cvRejected;
+    case 'tooMany': return t.tooMany;
+    case 'verification': return t.verificationFailed;
+    case 'verificationNeeded': return t.verificationNeeded;
+    default: return t.failure;
+  }
+}
+function progressText(t: Copy, stage: SubmitStage, percent: number): string {
+  return stage === 'uploading' ? t.progressUploading.replace('{n}', String(percent)) : stage === 'finishing' ? t.progressFinishing : t.progressPreparing;
 }
 
 // Shown inside an ApplyShell with `confirmed`, whose main heading carries the thank-you line and receives focus.
@@ -39,7 +56,8 @@ export function ApplicationConfirmation({ lang, reference }: { lang: Lang; refer
 }
 
 // The form keeps every value in component memory only. It sends nothing itself: the caller supplies `submit`.
-export function ApplicationForm({ slug, lang, submit, onDone, privacyNoticeVersion = null, additionalConsents = [] }: {
+// A changed CV always needs a new verification: the remembered upload is for exactly the file that was sent.
+export function ApplicationForm({ slug, lang, submit, onDone, privacyNoticeVersion = null, additionalConsents = [], verificationSiteKey = null, notice = null, onNoticeChanged }: {
   slug: string;
   /** Called once the submission is confirmed, so the page can show the thank-you line as its main heading. */
   onDone?: () => void;
@@ -47,6 +65,12 @@ export function ApplicationForm({ slug, lang, submit, onDone, privacyNoticeVersi
   submit: SubmitApplication;
   privacyNoticeVersion?: string | null;
   additionalConsents?: ConsentPurpose[];
+  /** Public key of the security verification; when given, a verification result is required for every new submission. */
+  verificationSiteKey?: string | null;
+  /** The Privacy Notice version in force, as named by the server; shown next to the consent. */
+  notice?: { version: string; effectiveDate: string } | null;
+  /** Called when the server reports that another version is now in force, so the page can ask again. */
+  onNoticeChanged?: () => void;
 }) {
   const t = copy[lang];
   const [values, setValues] = useState<ApplicationValues>(emptyValues);
@@ -56,6 +80,10 @@ export function ApplicationForm({ slug, lang, submit, onDone, privacyNoticeVersi
   const [additional, setAdditional] = useState<Record<string, boolean>>({});
   const [errors, setErrors] = useState<FieldErrors>({});
   const [phase, setPhase] = useState<Phase>({ kind: 'form' });
+  const [token, setToken] = useState<string | null>(null);
+  const [round, setRound] = useState(0);
+  const [progress, setProgress] = useState<{ stage: SubmitStage; percent: number } | null>(null);
+  const uploaded = useRef<File | null>(null);   // a CV already uploaded for an attempt that can still be completed
   const refs = useRef<Partial<Record<FieldKey, HTMLElement | null>>>({});
   const busy = phase.kind === 'submitting';
   const missingAdditional = additionalConsents.some((purpose) => purpose.required && !additional[purpose.key]);
@@ -77,17 +105,32 @@ export function ApplicationForm({ slug, lang, submit, onDone, privacyNoticeVersi
       if (first) refs.current[first]?.focus();
       return;
     }
+    if (verificationSiteKey && !token && uploaded.current !== cv) {
+      setPhase({ kind: 'failed', reason: 'verificationNeeded' });
+      return;
+    }
     setPhase({ kind: 'submitting' });
+    setProgress({ stage: 'preparing', percent: 0 });
     try {
-      const result = await submit({ slug, language: lang, values: clean, cv, consents: { recruitment: true, futureOpportunities: future, additional }, privacyNoticeVersion });
+      const result = await submit({ slug, language: lang, values: clean, cv, consents: { recruitment: true, futureOpportunities: future, additional }, privacyNoticeVersion, verificationToken: token,
+        onProgress: (stage, percent) => { if (stage === 'finishing') uploaded.current = cv; setProgress({ stage, percent }); } });
       if (result.ok) {
         setValues(emptyValues);
         setCv(null);
         setPhase({ kind: 'done', reference: result.reference });
         onDone?.();
-      } else setPhase({ kind: 'failed', reason: result.reason });
+      } else {
+        setPhase({ kind: 'failed', reason: result.reason });
+        if (result.reason !== 'temporary' && result.reason !== 'noticeChanged' && result.reason !== 'tooMany') uploaded.current = null;
+        if (result.reason === 'noticeChanged') { setRecruitment(false); onNoticeChanged?.(); }
+      }
     } catch {
       setPhase({ kind: 'failed', reason: 'temporary' });
+    } finally {
+      // A verification result works once: a new one is requested after every attempt.
+      setProgress(null);
+      setToken(null);
+      setRound((n) => n + 1);
     }
   }
 
@@ -205,6 +248,7 @@ export function ApplicationForm({ slug, lang, submit, onDone, privacyNoticeVersi
         <p className="mt-4 text-sm">
           <Link to="/careers/privacy" target="_blank" rel="noopener" className="font-medium text-navy underline underline-offset-4">{t.readNotice}</Link>
         </p>
+        {notice && <p className="mt-2 text-xs text-ink-muted" data-testid="apply-notice-version">{t.noticeInForce.replace('{v}', notice.version).replace('{d}', notice.effectiveDate)}</p>}
         <div className="mt-6 space-y-5">
           {consent('consent-recruitment', recruitment, (value) => { setRecruitment(value); if (value) setErrors(({ consent: _removed, ...rest }) => rest); }, t.consentRecruitment, true, 'consent')}
           {additionalConsents.map((purpose) => (
@@ -219,13 +263,24 @@ export function ApplicationForm({ slug, lang, submit, onDone, privacyNoticeVersi
 
       {phase.kind === 'failed' && (
         <p role="alert" className="mb-6 border-l-2 border-destructive pl-4 text-sm text-destructive" data-testid="apply-failure">
-          {phase.reason === 'temporary' ? t.failure : phase.reason === 'closed' ? t.closed : t.disabled}
+          {failureText(t, phase.reason)}
         </p>
+      )}
+      {verificationSiteKey && (
+        <div className="mb-6">
+          <p className={labelClass}>{t.verification}</p>
+          <div className="mt-2"><Verification siteKey={verificationSiteKey} lang={lang} round={round} onToken={setToken} /></div>
+        </div>
       )}
       <div className="flex flex-wrap items-center gap-4">
         <Button type="submit" disabled={busy} className="min-h-11">{busy ? t.submitting : t.submit}</Button>
-        <p role="status" aria-live="polite" className="sr-only">{busy ? t.submitting : ''}</p>
+        <p role="status" aria-live="polite" className={busy && progress ? 'text-sm text-ink-muted' : 'sr-only'} data-testid="apply-progress">{busy ? (progress ? progressText(t, progress.stage, progress.percent) : t.submitting) : ''}</p>
       </div>
+      {busy && progress && (
+        <div role="progressbar" aria-label={t.cv} aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress.percent} className="mt-4 h-1 w-full max-w-sm overflow-hidden rounded-sm bg-hairline">
+          <div className="h-full bg-turquoise transition-[width] duration-200" style={{ width: `${progress.percent}%` }} />
+        </div>
+      )}
     </form>
   );
 }

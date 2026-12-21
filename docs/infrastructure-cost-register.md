@@ -110,3 +110,6 @@ to 0.55 s) and the engine start (15.3 s). Not measured: cold start of the contai
 Not verified: actual billed consumption, and what happens to the service when the Free Trial ends. Continuing after
 the trial would mean a paid billing account, which needs Elias's approval with the nine-point justification.
 
+## Package 5 (21 Dec 2026)
+
+Built and tested locally: USD 0, nothing provisioned. The code can use two services that remain **proposed and unapproved**: Resend (email; free tier 3,000 emails a month by list, not verified for this account) and Cloudflare R2 (backup; 10 GB free by list, payment method required). Without them email stays queued and backup reports "not configured"; neither blocks applications. Scheduling adds no Cloud Scheduler job (the existing one triggers maintenance).

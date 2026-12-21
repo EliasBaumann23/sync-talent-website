@@ -30,15 +30,16 @@ UPDATE public.careers_applications SET status='in_review' WHERE id=:'a2';
 UPDATE public.careers_applications SET status='shortlisted' WHERE id=:'a3';
 UPDATE public.careers_applications SET status='rejected' WHERE id=:'a4';
 UPDATE public.careers_applications SET status='hired' WHERE id=:'a5';
+INSERT INTO public.careers_erasure_log(application_id,scope,reason) VALUES (:'a5','anonymized','manual');
 UPDATE public.careers_applications SET anonymized_at=now(), candidate_id=NULL, submitted_first_name=NULL, submitted_last_name=NULL, submitted_email=NULL, submitted_location=NULL WHERE id=:'a5';
 \set doc 'INSERT INTO public.careers_application_documents(application_id,kind,bucket,storage_path,original_filename,detected_type,size_bytes,sha256,inspection_status,scan_status) VALUES'
 :doc (:'a1','cv','careers-cv-quarantine',gen_random_uuid()||'/'||gen_random_uuid(),'ana-cv.pdf','pdf',204800,repeat('b',64),'pending','pending') RETURNING id AS d1 \gset
 :doc (:'a2','cv','careers-cv-quarantine',gen_random_uuid()||'/'||gen_random_uuid(),'bruno-cv.pdf','pdf',1048576,repeat('c',64),'pending','pending') RETURNING id AS d2 \gset
 :doc (:'a3','cv','careers-cv-quarantine',gen_random_uuid()||'/'||gen_random_uuid(),'ana-cv-2.pdf','pdf',5000,repeat('d',64),'pending','pending') RETURNING id AS d3 \gset
-UPDATE public.careers_application_documents SET inspection_status='passed', inspection_engine='pdf-structure-v1' WHERE id IN (:'d1',:'d3');
-UPDATE public.careers_application_documents SET scan_status='clean', scan_engine='pdf-structure-v1+clamav' WHERE id=:'d1';
+-- Results are recorded only through the database function (both checks as one pair; a negative result always).
+SELECT public.careers_record_document_checks(:'d1', repeat('b',64), 'passed', 'pdf-structure-v1', 'clean', 'clamav');
 UPDATE public.careers_application_documents SET bucket='careers-cv', released_at=now() WHERE id=:'d1';
-UPDATE public.careers_application_documents SET scan_status='infected', scan_engine='pdf-structure-v1+clamav' WHERE id=:'d3';
+SELECT public.careers_record_document_checks(:'d3', repeat('d',64), 'passed', 'pdf-structure-v1', 'infected', 'clamav');
 \set consent 'INSERT INTO public.careers_consents(application_id,candidate_id,purpose,action,notice_id,language,provenance) VALUES'
 :consent (:'a1',:'c1','recruitment','granted',:'notice','en','web_form');
 :consent (:'a1',:'c1','talent_pool','granted',:'notice','en','web_form');
