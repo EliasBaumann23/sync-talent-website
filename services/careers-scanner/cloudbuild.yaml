@@ -1,0 +1,9 @@
+# Image build with a user-specified build identity (the project creates no default Cloud Build account).
+# NOT EXECUTED. Used only by the manual runbook in docs/careers/scanner-revision-3.md.
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args: ['build', '-t', '${_IMAGE}', '.']
+images: ['${_IMAGE}']
+options:
+  logging: CLOUD_LOGGING_ONLY
+timeout: 1200s

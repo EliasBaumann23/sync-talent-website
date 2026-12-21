@@ -1,4 +1,4 @@
-# Careers scanner — private PDF inspection + ClamAV (Stage 4.2B, revision 1 after independent review)
+# Careers scanner — private PDF inspection + ClamAV (Stage 4.2B, revision 3: keyless pull worker)
 
 **Status: source and tests only. Not built as a container, not deployed, no Google Cloud resource exists.**
 Nothing here may be provisioned without Elias's explicit authorization.
@@ -99,73 +99,31 @@ answer; a positive result beside an incomplete one is not submitted. Negative re
 a stored, unreleased pair. After recording, the backend compares what the database stored with the verdict of this
 inspection and releases nothing on any difference.
 
-## Authentication (design; nothing created; the final choice needs separate approval)
-Cloud Run "require authentication" (IAM), no public access. Proposed: a dedicated service account that the backend uses
-to obtain a Google-signed identity token (~1 h, audience = the service URL) through `google.ts`. Supabase provides no
-Google workload identity, so this needs one stored key. Alternative to weigh at approval: Workload Identity Federation
-(no long-lived Google key, but a second sign-in secret and more configuration). The real token exchange is tested
-against a mocked endpoint only — **verify it at setup.**
+## Pull worker and authentication (revision 3; nothing created)
 
-**Least privilege.** `careers-scanner-invoker`: exactly one binding, `roles/run.invoker` **on this one service** (not on
-the project); no other role, no key but the one below. `careers-scanner-runtime` (the identity the container runs as):
-**no roles at all**. The person doing the setup needs, for the setup only: Cloud Run Admin, Service Account Admin,
-Service Account Key Admin, Service Account User (on the runtime account), Artifact Registry Admin, Cloud Build Editor,
-Service Usage Admin — remove what is not needed afterwards. Nobody else needs access to the project.
+Architecture, limits, cost model and the deployment runbook: `docs/careers/scanner-revision-3.md` (in the package:
+`REVISION-3.md`). In short: Cloud Scheduler calls `POST /v1/run` (Cloud Run admits only the scheduler's identity); the
+worker asks the Supabase function `careers-scanner` for work, signing in with a Google-signed identity token that the
+platform's metadata server issues for the service account the container runs as (`app/identity.py`). **No service
+account key, no Workload Identity Federation, no stored signing key and no Supabase credential exists in this service.**
+The engine is started only when a document is waiting (`app/worker.py`). The endpoints `/v1/inspect` and `/readyz`
+described above answer 404 unless `SCANNER_DIRECT_API=1`, which only the local tests set; the readiness rules are the
+same and are applied before every lease.
 
-**Importing the key without putting it on a command line.** A value typed as a command argument lands in the shell
-history and is visible in the process list. Instead the key file is converted to one line of base64 inside a private
-file, and the CLI reads that file (`careers-housekeeping` accepts the key as base64 or as JSON):
-```powershell
-$D = Join-Path $env:LOCALAPPDATA "careers-key-$(Get-Random)"; New-Item -ItemType Directory $D | Out-Null
-icacls $D /inheritance:r /grant:r "$($env:USERNAME):(OI)(CI)F" | Out-Null                 # only your account can read the folder
-gcloud iam service-accounts keys create "$D\key.json" --iam-account "careers-scanner-invoker@$P.iam.gserviceaccount.com"
-"CAREERS_SCANNER_SA_KEY=" + [Convert]::ToBase64String([IO.File]::ReadAllBytes("$D\key.json")) | Set-Content "$D\scanner.env" -NoNewline -Encoding ascii
-supabase secrets set --project-ref whshftshatlasonqjsxe --env-file "$D\scanner.env"       # the value is read from the file, never typed
-Remove-Item -Recurse -Force $D                                                            # no copy of the key stays on the computer
-```
-Check `supabase secrets set --help` for `--env-file` in your CLI version first. Equivalent without any command: Supabase
-dashboard → Edge Functions → Secrets → paste the content of `scanner.env` after the `=`. Never e-mail, chat or commit the key.
-
-**Rotation (every 90 days, and whenever anyone with access leaves).** Create a second key with the steps above (the
-secret is replaced in one step), confirm that a queue run still reaches the service, then delete the old key:
-`gcloud iam service-accounts keys list --iam-account <invoker>` → `gcloud iam service-accounts keys delete <old-key-id> --iam-account <invoker>`.
-**Revocation (immediate, any one of these stops all access).** Delete the key (command above); or
-`gcloud iam service-accounts disable <invoker>`; or remove the binding:
-`gcloud run services remove-iam-policy-binding careers-scanner --region $R --member "serviceAccount:<invoker>" --role roles/run.invoker`.
-Then `supabase secrets unset CAREERS_SCANNER_SA_KEY --project-ref whshftshatlasonqjsxe`. Without a working key nothing is
-inspected or released; CVs wait in quarantine.
+Settings: `SCANNER_BACKEND_URL` (required; only `https://<project>.supabase.co/functions/v1/careers-scanner` is
+accepted; also the token audience). Test-only, never in production: `SCANNER_DIRECT_API`, `SCANNER_TEST_LOCAL_BACKEND`,
+`GCE_METADATA_HOST`.
 
 ## Tests (fictional documents only)
+`tests/run_pull_tests.py SIGNATURE_DIR` — the pull worker (15 checks; mock backend and mock metadata server, real ClamAV).
 `tests/run_local.sh` — complete suite: real qpdf, real ClamAV, real signatures. `tests/run_revision_tests.py SIGNATURE_DIR`
 — only the review corrections (16 checks: policy regressions, readiness and signature verification, time limits).
 Backend: `tests/careers/apply/scanner_contract.ts` (10 checks, no database) and `tests/careers/apply/run.sh` (integration;
 S05/S06 use this service when `REAL_SCANNER_URL` and `SCANNER_CORPUS` are set).
 
-## Manual deployment (Windows PowerShell) — DOCUMENTATION ONLY, NOT EXECUTED, needs billing approval
-Check each flag with `gcloud <command> --help` first; these commands were not run.
-```powershell
-$P = "<project-id>"; $R = "us-east4"; $TAG = (Get-Date -Format "yyyyMMdd-HHmm")
-gcloud config set project $P
-gcloud services enable run.googleapis.com artifactregistry.googleapis.com cloudbuild.googleapis.com
-gcloud artifacts repositories create careers --repository-format=docker --location=$R
-gcloud builds submit --tag "$R-docker.pkg.dev/$P/careers/careers-scanner:$TAG" .          # run inside this folder
-gcloud iam service-accounts create careers-scanner-runtime --display-name "Careers scanner runtime (no roles)"
-gcloud iam service-accounts create careers-scanner-invoker --display-name "Careers scanner caller (invoke only)"
-gcloud run deploy careers-scanner --image "$R-docker.pkg.dev/$P/careers/careers-scanner:$TAG" --region $R `
-  --no-allow-unauthenticated --service-account "careers-scanner-runtime@$P.iam.gserviceaccount.com" `
-  --cpu 1 --memory 2Gi --concurrency 1 --min-instances 0 --max-instances 1 --timeout 60 --cpu-boost --execution-environment gen2
-gcloud run services add-iam-policy-binding careers-scanner --region $R `
-  --member "serviceAccount:careers-scanner-invoker@$P.iam.gserviceaccount.com" --role roles/run.invoker
-$URL = gcloud run services describe careers-scanner --region $R --format "value(status.url)"
-# the invoker key: see "Importing the key without putting it on a command line" above, then:
-supabase secrets set --project-ref whshftshatlasonqjsxe CAREERS_SCANNER_URL=$URL CAREERS_SCANNER_AUDIENCE=$URL     # addresses, not secrets
-gcloud billing budgets create --billing-account <billing-id> --display-name "careers-scanner" --budget-amount 5USD `
-  --threshold-rule percent=0.5 --threshold-rule percent=0.9 --threshold-rule percent=1.0        # an alert only: it does not stop spending
-```
-Then: deploy the staged functions (separate authorization), confirm an unauthenticated call to `$URL/readyz` gets 403, and run the hosted checks below.
-Rollback: `supabase secrets unset CAREERS_SCANNER_URL` (no scanner ⇒ nothing is inspected or released), or
-`gcloud run services update-traffic careers-scanner --region $R --to-revisions <previous>=100`.
-Shutdown: `gcloud run services delete careers-scanner --region $R`; delete the invoker key and both service accounts; delete the repository.
+## Manual deployment
+
+See section 7 of `docs/careers/scanner-revision-3.md`. Documentation only, not executed.
 
 ## Mandatory before production (none done)
 Container build and image size; cold start, memory and timing on Cloud Run with 1 vCPU / 2 GiB; a real signature update

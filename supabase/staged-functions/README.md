@@ -1,10 +1,10 @@
 # Staged Edge Functions
 
-**Stage 4.2B revision (19 Dec 2026): differs from the deployed version 1** (package `careers-edge-functions-stage-4.2a.zip`). Changes, not deployed: caller address from `cf-connecting-ip` only, refused when absent (`address.ts`); private scanner wired into `careers-housekeeping` (`google.ts`, `scanner.ts`, readiness wait); stricter answer checks. Hosted verification is required before activation. Scanner service: `services/careers-scanner/`.
+**Stage 4.2B revision 3 (21 Dec 2026): differs from the deployed version 1.** Not deployed. Caller address from `cf-connecting-ip` only (`address.ts`); the inspection queue is pulled by the private worker through the new function `careers-scanner` (`google-identity.ts`, `pull.ts`), which verifies the worker's Google-signed identity token and binds every result to a lease ticket; no service account key exists (`google.ts` removed). Details: `docs/careers/scanner-revision-3.md`.
 
 Source for the candidate-application backend (Stage 4.1). It lives outside `supabase/functions/` on purpose, so that
 nothing can deploy it by accident. Deployment needs Elias's explicit authorization (Stage 4.2) and then consists of:
-moving `careers-apply`, `careers-housekeeping` and `_shared` into `supabase/functions/`, adding the block below to
+moving `careers-apply`, `careers-housekeeping`, `careers-scanner` and `_shared` into `supabase/functions/`, adding the block below to
 `supabase/config.toml`, setting the secrets, and creating the two private buckets.
 
 ```toml
@@ -12,6 +12,8 @@ moving `careers-apply`, `careers-housekeeping` and `_shared` into `supabase/func
 verify_jwt = false   # public endpoint: no candidate accounts; protected by Turnstile, request limits and the database rules
 [functions.careers-housekeeping]
 verify_jwt = false   # internal endpoint: refuses every call without the CAREERS_CRON_SECRET header
+[functions.careers-scanner]
+verify_jwt = false   # internal endpoint: refuses every call without a verified Google identity token of the one worker account
 ```
 
 | Secret / variable | Used by | Purpose |
@@ -23,7 +25,7 @@ verify_jwt = false   # internal endpoint: refuses every call without the CAREERS
 | `CAREERS_LIMIT_KEY` | careers-apply | Random 32+ characters; keys the hashes used as request-limit counters (no address is stored). |
 | `CAREERS_LIMITS` | careers-apply | Optional JSON overriding the default limits in `_shared/careers/config.ts`. |
 | `CAREERS_CRON_SECRET` | careers-housekeeping | Random 32+ characters, sent by the scheduler in the `x-careers-cron` header. |
-| `CAREERS_SCANNER_URL`, `CAREERS_SCANNER_AUDIENCE`, `CAREERS_SCANNER_SA_KEY` | careers-housekeeping | Private inspection service: its `https://….run.app` address, the same address as token audience, and the key of the invoke-only service account (base64 of the key file, or its JSON; imported from a file, never typed on a command line — see `services/careers-scanner/README.md`). Any of them unset or malformed: no document is ever inspected or released (fail closed). |
+| `CAREERS_SCANNER_SUBJECT`, `CAREERS_SCANNER_EMAIL` | careers-scanner | The worker's service account: numeric unique ID and e-mail. Identifiers, not secrets. Either unset or malformed: every request is answered like a missing function and no document is ever leased or released (fail closed). |
 
 Buckets (both private, 10 MB limit, `application/pdf` only): `careers-cv-quarantine`, `careers-cv`. No storage policy
 is created for either: only the service key, inside these functions, can read or write them.

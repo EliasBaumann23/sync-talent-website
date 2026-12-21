@@ -66,3 +66,19 @@ Proposed future expenditure, each needing Elias's explicit approval (details and
 | Google Cloud Run inspection service, on demand, `us-east4` | USD 0 per month within the free allowance at 100, 500 and 1,000 CVs per month | About USD 2 per month without the allowance at 1,000 CVs; approximate compute-only exposure of about USD 76 per month with maximum instances 1 (a scenario, not an account-wide ceiling) | Not approved; needs a billing account |
 | Cloudflare Turnstile | USD 0 (free plan) | — | Not created |
 | Supabase Pro before launch (already recorded) | From USD 25 per month | — | Not approved |
+
+## Stage 4.2B revision 3 (21 Dec 2026)
+
+Actual additional expenditure: **USD 0**. Nothing provisioned, enabled or activated.
+
+Revised estimate for the keyless pull design (details and assumptions: `docs/careers/scanner-revision-3.md`, section 6). Planning envelope proposed by Elias: USD 5 per month (not an authorization, not a technical cap).
+
+| CVs per month | Expected | Without the free allowance, empty poll 15 s | Worst case modelled (empty poll 30 s) |
+| --- | --- | --- | --- |
+| 0 | USD 0 | USD 1.25 | USD 2.51 |
+| 100 | USD 0 | USD 1.46 | USD 2.71 |
+| 500 | USD 0 | USD 2.30 | USD 3.55 |
+| 1,000 | USD 0 | USD 3.34 | USD 4.59 |
+
+New compared with 17 Dec: polling every 15 minutes is a fixed load whether or not CVs arrive; its hosted cost per poll is not measured. No authentication cost. Not approved; needs the Google Cloud setup authorization.
+
