@@ -25,7 +25,7 @@ INSERT INTO public.careers_admin_users(user_id, role, active)
 
 INSERT INTO public.careers_privacy_notices(version, language, effective_from, content_sha256, public_url)
  SELECT 'ACCEPTANCE-TEST-1', v.language, '2000-01-01T00:00:00Z', v.sha, 'https://sync-talent.io/careers/privacy'
- FROM (VALUES ('en', '@@NOTICE_SHA_EN@@'), ('es', '@@NOTICE_SHA_ES@@')) AS v(language, sha)
+ FROM (VALUES ('en', '341f55ae3a95c5b43397b88e38a7d5fea2ee56f545f987cb5f64cdd9d0877046'), ('es', '9e4aaa6e865e284e35ea72bb09d494dca996a4b3abc8ec5b481130e018e70ea4')) AS v(language, sha)
  WHERE NOT EXISTS (SELECT 1 FROM public.careers_privacy_notices n WHERE n.version = 'ACCEPTANCE-TEST-1' AND n.language = v.language);
 
 CREATE OR REPLACE FUNCTION public.careers_native_applications_enabled() RETURNS boolean LANGUAGE sql STABLE SET search_path = pg_catalog AS $$

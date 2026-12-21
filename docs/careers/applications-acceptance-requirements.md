@@ -240,3 +240,16 @@ baseline. Where the run takes place is Elias's decision (see `pre-launch-package
 ## J. Package 5 (21 Dec 2026): locally passed, hosted open
 
 Local results in `docs/careers/package-5.md` section 2. Open for the hosted run (Package 6): Turnstile in a real browser; staff download with a real session (39, C12) and for an outsider; email delivery and domain authentication; R2 backup, verification and restore; maintenance triggered from Cloud Run; erasure and retention on hosted storage; reconciliation against real buckets; T3 to T6; all items of section I still open.
+
+## K. Package 5 finalization and Package 6 preparation (21 Dec 2026)
+
+| Item | Local | Hosted |
+| --- | --- | --- |
+| Migration E (10 rehearsal groups) | 9 full, E07 partial, 0 failed | NOT EXECUTED: rehearsal, post-check, permanent run |
+| Admin-only gate for fictional vacancies (E11, P3) | pass | V01 to V04 of the acceptance run |
+| Database export, consistency, ledger reconciliation, scrub before restore (E12) | pass | K01; database restore drill outstanding everywhere |
+| Acceptance sequence, 31 checks | 28 pass, 3 not executed (S06, K01, R01) | NOT EXECUTED |
+| Deployment and rollback script, 7 scenarios | simulated, pass | NOT EXECUTED |
+| Cloud Shell trigger and measurement script, 5 scenarios | simulated, pass | NOT EXECUTED |
+
+Permanently local-only by nature: S06 (late result needs the scanner's identity) and R01 (retention expiry needs months). Both are covered by the backend suite against the real database.

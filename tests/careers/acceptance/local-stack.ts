@@ -84,7 +84,7 @@ const mint = (aud: string) => { const now = Math.floor(Date.now() / 1000), body 
 const verify = googleVerifier({ audience: AUD, subject: WORKER.sub, email: WORKER.email }, (async () => new Response(JSON.stringify({ keys: [jwk] }), { headers: { 'cache-control': 'public, max-age=3600' } })) as unknown as typeof fetch);
 const scannerDeps = (startedMs: number) => ({ db, store: files, ticketSecret: 'local-ticket-secret-not-used-anywhere-else-0123456789abcdef', quarantineBucket: Q, releasedBucket: R, maxBytes: defaults.maxBytes, log, uuid: () => randomUUID(), nowMs: () => Date.now(), startedMs, verify, maintain: () => runDue(maintenance(startedMs)) });
 
-let worker: ReturnType<typeof Bun.spawn> | null = null; const WPORT = PORT + 1;
+let worker: ReturnType<typeof Bun.spawn> | null = null; const WPORT = PORT - 2;   // PORT + 1 is PostgREST, PORT - 1 the TLS listener
 if (env['SCANNER_DIR'] && env['SCANNER_SIGNATURES'] && env['SCANNER_CLAMD'] && env['SCANNER_FRESHCLAM']) {
   worker = Bun.spawn(['python3', '-m', 'app.server'], { cwd: env['SCANNER_DIR'], stdout: Bun.file(`/tmp/atlas-acceptance-worker-${PORT}.log`), stderr: 'inherit', env: { PATH: env['PATH'] ?? '', LD_LIBRARY_PATH: env['LD_LIBRARY_PATH'] ?? '', PORT: String(WPORT), SCANNER_DB_DIR: env['SCANNER_SIGNATURES'],
     SCANNER_RUN_DIR: `/tmp/atlas-acceptance-worker-${PORT}`, SCANNER_CLAMD_BIN: env['SCANNER_CLAMD'], SCANNER_FRESHCLAM_BIN: env['SCANNER_FRESHCLAM'], SCANNER_UPDATE_SIGNATURES: '0', SCANNER_BACKEND_URL: AUD, SCANNER_TEST_LOCAL_BACKEND: '1', GCE_METADATA_HOST: `127.0.0.1:${PORT}` } });
@@ -94,7 +94,7 @@ const json = (status: number, body: unknown, extra: Record<string, string> = {})
 const bearer = (req: Request) => (req.headers.get('authorization') ?? '').replace(/^Bearer /, '');
 const isService = (req: Request) => claimsOf(bearer(req))?.['role'] === 'service_role';
 
-Bun.serve({ port: PORT, hostname: '127.0.0.1', idleTimeout: 240, async fetch(req) {
+const handler = async (req: Request): Promise<Response> => {
   const u = new URL(req.url), p = u.pathname, started = Date.now();
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
   try {
@@ -166,6 +166,10 @@ Bun.serve({ port: PORT, hostname: '127.0.0.1', idleTimeout: 240, async fetch(req
     if (p === '/functions/v1/careers-housekeeping') return json(404, { ok: false });
     return json(404, { error: 'not found' });
   } catch (e) { return json(500, { error: e instanceof Error ? e.message.slice(0, 200) : 'error' }); }
-} });
+};
+Bun.serve({ port: PORT, hostname: '127.0.0.1', idleTimeout: 240, fetch: handler });
+// The same service over TLS with a certificate made for this run: the test browser is told to reach the hosted
+// address here (host mapping), so the page's own requests, uploads and CORS checks run unmodified.
+if (env['STACK_TLS_CERT'] && env['STACK_TLS_KEY']) Bun.serve({ port: PORT - 1, hostname: '127.0.0.1', idleTimeout: 240, fetch: handler, tls: { cert: Bun.file(env['STACK_TLS_CERT']), key: Bun.file(env['STACK_TLS_KEY']) } });
 console.log(`local stack ready on ${SELF} (worker: ${worker ? 'real' : 'none'})`);
 process.on('SIGTERM', () => { worker?.kill(); process.exit(0); });

@@ -113,3 +113,14 @@ the trial would mean a paid billing account, which needs Elias's approval with t
 ## Package 5 (21 Dec 2026)
 
 Built and tested locally: USD 0, nothing provisioned. The code can use two services that remain **proposed and unapproved**: Resend (email; free tier 3,000 emails a month by list, not verified for this account) and Cloudflare R2 (backup; 10 GB free by list, payment method required). Without them email stays queued and backup reports "not configured"; neither blocks applications. Scheduling adds no Cloud Scheduler job (the existing one triggers maintenance).
+
+## Package 5 finalization (21 Dec 2026)
+
+USD 0; nothing provisioned or activated. Facts re-read today from the providers (details and sources: `docs/careers/email-and-backup-accounts.md`):
+
+| Service | Status | Free allowance | First paid step | Expected at 100 / 500 / 1,000 applications a month |
+| --- | --- | --- | --- | --- |
+| Resend | proposed, unapproved | 3,000 emails a month, 100 a day, 3 domains | Pro USD 20 a month (50,000 emails) | USD 0 (200 / 1,000 / 2,000 emails) |
+| Cloudflare R2 | proposed, unapproved | 10 GB, 1 million write-type and 10 million read-type operations a month (read 12 Dec) | USD 0.0185 per GB-month from 1 Jan 2027 | USD 0 (about 0.05 / 0.25 / 0.5 GB) |
+
+Not verified: whether Resend Free needs a payment method; R2 needs one (read 12 Dec). The acceptance run adds no Cloud Scheduler job (one temporary job, deleted) and no other resource.

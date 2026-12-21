@@ -59,3 +59,7 @@ Supabase Pro, any connection between the public site and `careers-apply`. Nothin
 `gcp-qualify.sh` 3.3 (enabled temporary jobs, production job untouched, verdict only when all 18 mandatory checks ran),
 `backend-verify.sh`, `lovable-storage-link-check.py`, `gcp-rollback.sh`. Rollback by redeploying the saved functions has
 not been exercised (NV).
+
+## Package 5 and 6 (21 Dec 2026): nothing deployed
+
+Prepared, not deployed: functions `careers-apply`, `careers-housekeeping`, `careers-scanner` (new revisions) and `careers-staff` (new); scanner container (worker change); Migration E; setting `CAREERS_TURNSTILE_SITE_KEY`. Hosted state read today (read-only): 1 vacancy, 2 history rows, 0 public vacancies, 1 staff member, 0 applications, both buckets private and empty, native switch off.
