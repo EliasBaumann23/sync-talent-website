@@ -11,3 +11,10 @@ Not authorized yet. See `docs/careers/package-5.md` for scope, tests and the set
 The script sets no secret. Enter settings with `npx supabase secrets set NAME=value --project-ref whshftshatlasonqjsxe --yes`
 in your own terminal. The scanner container must be rebuilt afterwards (`deploy/careers-scanner/gcp-deploy.sh`): the worker
 now asks the backend to run due maintenance at the end of each run. The Scheduler stays paused.
+
+## Turnstile site key (public value, supplied by Elias 21 Dec 2026)
+
+`0x4AAAAAAG2tq1nDwaUu-rMR`. Not set in the hosted project yet. To be entered with the other settings before the
+Package 6 run; until then the form stays unavailable:
+
+    npx supabase secrets set CAREERS_TURNSTILE_SITE_KEY=0x4AAAAAAG2tq1nDwaUu-rMR --project-ref whshftshatlasonqjsxe --yes
