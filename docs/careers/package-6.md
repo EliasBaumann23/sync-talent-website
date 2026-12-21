@@ -38,7 +38,13 @@ Functions: `supabase-deploy-package5.ps1 -Rollback` (reports success only when v
 
 | Item | Status |
 | --- | --- |
-@@STATUS@@
+| Acceptance sequence, uninterrupted | **Executed on the local simulation: 31 passed, 0 failed, 3 not executed** (`package-6-local-simulation-report.md`). Real: database with all migrations incl. D, E, F, the function logic, the scanner worker with ClamAV and the PDF policy, a real browser on the real form. Stand-ins: sign-in, storage, Google identity, Turnstile, email provider, backup store |
+| Interruption at eight points, emergency stop, containment proof, clean-up | **Executed on the local simulation: 8 of 8** |
+| Migrations E and F rehearsals | **Executed locally** (hosted-like database), LF and CR+LF |
+| Deployment, two-way source verification, rollback | **Simulated** against a stand-in CLI: 20 of 20. The layout of a real download is unverified; a difference fails the comparison |
+| Cloud Shell trigger and measurement script | **Simulated** against a stand-in gcloud (unchanged since the previous cycle) |
+| Snapshot export under load, erasure records, recovery drill | **Executed locally** (E13, E14, E16) |
+| Hosted state | **Read-only on hosted today:** 1 vacancy, 0 applications, switch off, E and F not installed |
 | Turnstile with the real widget and secret | **Hosted only.** If it refuses the automated browser, you submit the five fictional applications by hand on the acceptance page |
 | Resend delivery (M02), R2 backup and erasure records (K01, E01) | **Hosted only** |
 | Late result after lease expiry (S06), retention expiry (R01) | **Not possible on hosted**; executed locally |

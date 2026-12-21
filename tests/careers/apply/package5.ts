@@ -111,7 +111,7 @@ const park = () => sql(`update public.careers_application_documents set deleted_
 park();   // released fixtures of the earlier test file: their files live in that file's store
 newJob('fictional-p5');
 // Erasures made by earlier fixtures or before a test emptied the store: their records are written as the weekly check would.
-const backfill = async () => { for (const e of await db.select<ErasureRecord>('careers_erasure_log', 'select=application_id,candidate_id,scope,reason,erased_at&scope=in.(anonymized,full)')) await records!.record(e); };
+const backfill = async () => { for (const e of await db.select<ErasureRecord>('careers_erasure_log', 'select=application_id,candidate_id,scope,reason,erased_at&scope=in.(anonymized,full)')) if (recordKey(e)) await records!.record(e); };
 await backfill();
 
 await check('E01 CV download: authorized for one staff member, used once through that person\'s own session, delivered byte for byte, both steps in the history', async () => {
@@ -366,7 +366,8 @@ await check('E11 acceptance-test vacancy: never public; closed for everyone exce
   // After the window: the fictional vacancy is closed, the real ones return, and the fictional notice still opens none of them.
   sql(`update public.careers_jobs set status='closed' where slug='acceptance-test-p5'`, 'service_role');
   eq(closed(await go({ ...ctx, acceptance_session: S_ADMIN })), 'false|closed', 'closed fictional vacancy');
-  sql(`update public.careers_jobs set status='active' where slug in (${held.map((x) => `'${x}'`).join(',')})`, 'service_role');
+  for (const x of held) { try { sql(`update public.careers_jobs set status='active' where slug='${x}'`, 'service_role'); } catch { /* a fixture of the earlier test file whose own rules no longer allow it to be active (expired) */ } }
+  eq(sql(`select status from public.careers_jobs where slug='fictional-p5'`), 'active', 'real vacancy active again after the window');
   const real = await call({ action: 'context', slug: 'fictional-p5', language: 'en' }); eq([real.body['accepting'], real.body['reason']], [false, 'notice_unavailable'], 'real vacancy under the fictional notice');
   const rs = await call({ action: 'start', slug: 'fictional-p5', turnstile_token: 'ok' }); files.upload((rs.body['upload'] as { url: string }).url, pdf('real'));
   const rf = await call({ ...fin, attempt_id: rs.body['attempt_id'], attempt_token: rs.body['attempt_token'], notice_id: NOTICE() }); eq(closed(rf), 'false|notice_unavailable', 'real application under the fictional notice');

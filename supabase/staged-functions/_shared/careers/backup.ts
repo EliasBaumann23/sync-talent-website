@@ -260,10 +260,13 @@ async function exportRun(d: BackupDeps & { backup: BackupStore }): Promise<{ row
 // survive the loss of the database. Consequence of the order: a record can exist for an erasure that did not
 // complete; a recovery then anonymizes that application as well, which is the safe direction (its erasure had been
 // ordered and its files were being deleted).
-export const recordKey = (e: Pick<ErasureRecord, 'application_id' | 'candidate_id' | 'scope'>) => (e.scope === 'full' ? `erasure/c/${e.candidate_id}` : `erasure/a/${e.application_id}`);
+// A person's complete erasure is named by the person; everything else by the application. A ledger row that names
+// neither in that way (possible in old data only) erases nothing in a recovery and has no record: null.
+export const recordKey = (e: { application_id?: unknown; candidate_id?: unknown; scope?: unknown }): string | null =>
+  (e.scope === 'full' && e.candidate_id ? `erasure/c/${e.candidate_id}` : (e.scope === 'full' || e.scope === 'anonymized') && e.application_id ? `erasure/a/${e.application_id}` : null);
 const RECORD_KEY = /^erasure\/(a|c)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 async function putRecord(b: BackupStore, secret: string, e: ErasureRecord): Promise<void> {
-  const name = recordKey(e); if (!RECORD_KEY.test(name)) throw new Error('erasure record without identifier');
+  const name = recordKey(e); if (!name || !RECORD_KEY.test(name)) throw new Error('erasure record without identifier');
   const body = new TextEncoder().encode(JSON.stringify({ v: 1, application_id: e.application_id, candidate_id: e.candidate_id, scope: e.scope, reason: e.reason, erased_at: e.erased_at }));
   await b.put(name, await seal(secret, name, body));
   const back = await b.get(name), plain = back ? await unseal(secret, name, back) : null;   // read back: counted only when the store returns it intact
@@ -286,16 +289,16 @@ export async function recoveryLedger(b: BackupStore, secret: string, exp: DbExpo
     let sealed: Uint8Array | null = null; try { sealed = await b.get(k); } catch { no('the backup store did not return an erasure record'); }
     const plain = sealed ? await unseal(secret, k, sealed) : null; if (!plain) no('an erasure record is missing, damaged or was written with another key');
     let e: Record<string, unknown> = {}; try { e = JSON.parse(new TextDecoder().decode(plain!)); } catch { no('an erasure record is unreadable'); }
-    const scope = m![1] === 'c' ? 'full' : 'anonymized', id = m![1] === 'c' ? e['candidate_id'] : e['application_id'];
-    if (e['v'] !== 1 || e['scope'] !== scope || id !== m![2] || typeof e['erased_at'] !== 'string' || !Number.isFinite(Date.parse(e['erased_at'] as string))) no('an erasure record does not match its name');
+    const scope = e['scope'] === 'full' ? 'full' : 'anonymized';
+    if (e['v'] !== 1 || recordKey(e) !== k || typeof e['erased_at'] !== 'string' || !Number.isFinite(Date.parse(e['erased_at'] as string))) no('an erasure record does not match its name');
     erasures.push({ application_id: (e['application_id'] as string | null) ?? null, candidate_id: (e['candidate_id'] as string | null) ?? null, scope, erased_at: e['erased_at'] as string, ...(typeof e['reason'] === 'string' ? { reason: e['reason'] } : {}) } as LedgerEntry);
     have.add(k);
   }
   if ((await listing()).join('\n') !== keys.join('\n')) no('the erasure records changed while they were read: repeat');
   if (!Array.isArray(exp.tables?.['careers_erasure_log'])) no('the export has no erasure ledger to compare with');
   for (const row of exp.tables['careers_erasure_log']!) {
-    if (row['scope'] !== 'anonymized' && row['scope'] !== 'full') continue;
-    if (!have.has(recordKey(row as unknown as ErasureRecord))) no('the export knows an erasure that has no record in the backup store: the records are not complete');
+    const name = recordKey(row); if (!name) continue;
+    if (!have.has(name)) no('the export knows an erasure that has no record in the backup store: the records are not complete');
   }
   return { format: 'sync-careers-ledger/1', complete: true, listed_at: iso(nowMs()), for_export: exp.created_at, records: erasures.length, erasures };
 }
@@ -354,8 +357,8 @@ export function verifyBackups(d: BackupDeps, batch = 40): Promise<RunResult> {
     try {
       const stored = new Set(await d.backup.list('erasure/'));
       for (const e of await d.db.select<ErasureRecord>('careers_erasure_log', 'select=application_id,candidate_id,scope,reason,erased_at&scope=in.(anonymized,full)&order=erased_at.desc&limit=5000')) {
-        if (stored.has(recordKey(e))) continue;
-        await erasureRecords(d.backup, d.backupKey)!.record(e); stored.add(recordKey(e)); rewritten += 1;
+        const name = recordKey(e); if (!name || stored.has(name)) continue;
+        await erasureRecords(d.backup, d.backupKey)!.record(e); stored.add(name); rewritten += 1;
       }
       if (rewritten) { d.log('erasure_record_missing', { rewritten }); failed += 1; }
     } catch { failed += 1; }

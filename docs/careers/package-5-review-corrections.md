@@ -94,7 +94,20 @@ Migration order on hosted is now D (installed), E, F.
 
 ## 3. Test results (all local or simulated)
 
-@@RESULTS@@
+| Suite | Result | Kind |
+| --- | --- | --- |
+| Interruption of the acceptance run: 8 scenarios, 84 checks (after identities; after setup; with a blocked stop step; application in quarantine; error inside the run; teardown too early; released CV with the state file lost; half-erased) | 8 of 8 pass | executed, local simulation |
+| Acceptance sequence, uninterrupted, 34 checks | 31 pass, 0 fail, 3 not executed (S06, K01, R01, as before) | executed, local simulation |
+| Migration F rollback rehearsal, 7 groups, LF and CR+LF | 7 full, 0 failed; fingerprint restored | executed, local hosted-like database |
+| Backend suite | 49 of 49, plus Package 5 group 15 of 15 (E13 snapshot under load, E14 erasure and database loss, E16 recovery drill are new) | executed, local database |
+| Recruiter data access | 22 of 22 | executed, local database |
+| Deployment and rollback script | 20 of 20 (11 negative) | simulated, stand-in CLI |
+| Site unit tests; function type checks; site build | 55 of 55; clean; OK | executed |
+| Scanner container suites | not repeated: the container is unchanged | |
+
+E13: 13 to 16 snapshots taken while 10 applications arrived, were released, had consents withdrawn and 5 were erased; none partial.
+E14: store refusing, not confirming and down at erasure; 9 ways of an incomplete record set at recovery, each refused.
+E16: fresh second database; erased person absent; two CVs restored byte for byte; access opened last.
 
 ## 4. Limitations
 

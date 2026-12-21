@@ -20,7 +20,7 @@ reset; PS env >/dev/null
 t "a partial download that reports success" 1 "careers-apply : _shared/careers/apply.ts \(required, missing" V env STANDIN_PARTIAL_DOWNLOAD=careers-apply
 t "an empty download that reports success" 1 "careers-staff \(the download is empty\)" V env STANDIN_EMPTY_DOWNLOAD=careers-staff
 t "a failed download" 1 "careers-scanner \(download failed\)" V env STANDIN_FAIL_DOWNLOAD=careers-scanner
-reset; rm $T/pkg/staged-supabase/staged-functions/_shared/careers/s3.ts; t "an incomplete package is refused before anything is deployed" 1 "imports a file that does not exist" PS env; [ "$(grep -c 'functions deploy' $T/calls.log 2>/dev/null || true)" = 0 ] || { echo "FAIL  something was deployed"; BAD=$((BAD+1)); }
+reset; rm $T/pkg/staged-supabase/staged-functions/_shared/careers/s3.ts; t "an incomplete package is refused before anything is deployed" 1 "imports a file that does not exist" PS env; ! grep -q 'functions deploy' $T/calls.log 2>/dev/null || { echo "FAIL  something was deployed"; BAD=$((BAD+1)); }
 reset; PS env >/dev/null
 t "rollback: verified" 0 "Rolled back and verified" R env
 reset; PS env >/dev/null
