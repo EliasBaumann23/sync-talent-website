@@ -21,7 +21,8 @@ function jwt(role: string, sub?: string): string {
 const db = restDb(REST, jwt('service_role'));
 const as = (sub: string | null) => async (path: string, init: RequestInit = {}) => fetch(`${REST}${path}`, { ...init, headers: { 'Content-Type': 'application/json', Prefer: 'return=representation', ...(sub ? { Authorization: `Bearer ${jwt('authenticated', sub)}` } : {}) } });
 function sql(q: string, role = 'postgres'): string {
-  const r = Bun.spawnSync(['psql', '-h', '/tmp/careers-sql', '-p', '5499', '-U', 'postgres', '-Atq', '-v', 'ON_ERROR_STOP=1', '-c', role === 'postgres' ? q : `set role ${role}; ${q}`]);
+  // 'supabase_admin': the LOCAL database's superuser, used only to age stored result times, which no role of the application can change.
+  const r = Bun.spawnSync(['psql', '-h', '/tmp/careers-sql', '-p', '5499', '-U', role === 'supabase_admin' ? 'supabase_admin' : 'postgres', '-d', 'postgres', '-Atq', '-v', 'ON_ERROR_STOP=1', '-c', role === 'postgres' || role === 'supabase_admin' ? q : `set role ${role}; ${q}`]);
   if (r.exitCode !== 0) throw new Error(`sql failed: ${r.stderr.toString().slice(0, 200)}`);
   return r.stdout.toString().trim();
 }
@@ -272,9 +273,9 @@ const scanner = (make: (req: InspectionRequest) => unknown): Scanner => ({ inspe
 const WORKER: Identity = { sub: '112233445566778899001', email: 'careers-scanner-runtime@fictional-project.iam.gserviceaccount.com' };
 const TICKET_SECRET = 'local-ticket-secret-not-used-anywhere-else-0123456789abcdef';
 const pullLog: string[] = [];
-const pullDeps = (o: { store?: Store; nowMs?: () => number; startedMs?: number } = {}): P.PullDeps => {
+const pullDeps = (o: { store?: Store; nowMs?: () => number; startedMs?: number; db?: Db } = {}): P.PullDeps => {
   const s = o.store ?? store;
-  return { db, store: { signUpload: (b, p) => s.signUpload(b, p), download: (b, p, m) => s.download(b, p, m), put: (b, p, x) => s.put(b, p, x), remove: (b, p) => s.remove(b, p), signDownload: (b, p, t) => store.signDownload(b, p, t) },
+  return { db: o.db ?? db, store: { signUpload: (b, p) => s.signUpload(b, p), download: (b, p, m) => s.download(b, p, m), put: (b, p, x) => s.put(b, p, x), remove: (b, p) => s.remove(b, p), signDownload: (b, p, t) => store.signDownload(b, p, t) },
     ticketSecret: TICKET_SECRET, quarantineBucket: cfg.quarantineBucket, releasedBucket: cfg.releasedBucket, maxBytes: cfg.maxBytes, log: (e, f) => { pullLog.push(JSON.stringify({ e, ...f })); }, uuid: () => randomUUID(), nowMs: o.nowMs ?? (() => Date.now()), ...(o.startedMs ? { startedMs: o.startedMs } : {}) };
 };
 const QCOLS = 'id,storage_path,sha256,size_bytes,scan_attempts,inspection_status,scan_status,inspected_at,scanned_at,scan_locked_until';
@@ -707,19 +708,41 @@ await check('P09 [mock worker] controlled release: only this backend releases, o
   due(old.id); const r = await runQueue(scanner((q) => answer(q))); eq([r.processed, state(old.id), inBuckets(old.storage_path)], [1, 'passed|clean|careers-cv|t|-', [false, true]], 'released after a fresh complete inspection');
 });
 await check('P10 [mock identity check] the endpoint: without a verified identity every request gets the answer of a missing function and nothing is read or written; an empty queue writes nothing; logs carry identifiers and codes only', async () => {
-  park(); const fp = () => sql(`select md5(coalesce(string_agg(d::text, '|' order by d.id),'')) from public.careers_application_documents d`);
+  pullLog.length = 0; park(); const fp = () => sql(`select md5(coalesce(string_agg(d::text, '|' order by d.id),'')) from public.careers_application_documents d`);
   const verify = async (t: unknown) => { if (t !== 'good.token.value') throw Object.assign(new Error('refused'), { code: 'signature' }); return WORKER; };
-  const H = async (o: { auth?: string | null; method?: string; body?: unknown }) => { let read = 0; const a = await P.handleScanner({ method: o.method ?? 'POST', authorization: o.auth === undefined ? 'Bearer good.token.value' : o.auth,
+  const H = async (o: { auth?: string | null; method?: string; body?: unknown }) => { let read = 0; const a = await P.handleScanner({ method: o.method ?? 'POST', identity: o.auth === undefined ? 'good.token.value' : o.auth,
     body: async () => { read += 1; if (o.body === undefined) throw new Error('unreadable'); return o.body; } }, { ...pullDeps(), verify }); return [a.status, a.body, read]; };
   const before = fp();
-  for (const auth of [null, '', 'Basic abc', 'Bearer', 'Bearer bad.token.value', 'bearer good.token.value', 'Bearer good.token.value extra', 'Bearer good.token.value\n']) eq(await H({ auth, body: { action: 'lease' } }), [404, { ok: false }, 0], `refused: ${JSON.stringify(auth)}`);
+  for (const auth of [null, '', 'Basic abc', 'Bearer good.token.value', 'bad.token.value', 'good.token', 'good.token.value extra', 'good.token.value\n', `${'a'.repeat(4100)}.b.c`]) eq(await H({ auth, body: { action: 'lease' } }), [404, { ok: false }, 0], `refused: ${JSON.stringify(auth)}`);
   eq(await H({ method: 'GET', body: { action: 'lease' } }), [404, { ok: false }, 0], 'GET');
   eq([(await H({}))[0], (await H({ body: [] }))[0], (await H({ body: { action: 'release' } }))[0], (await H({ body: { action: 'result' } }))[1]], [400, 400, 400, { ok: false, code: 'ticket_invalid' }], 'malformed requests of the verified worker');
   eq([await H({ body: { action: 'poll' } }), await H({ body: { action: 'lease' } }), fp()], [[200, { ok: true, waiting: 0, released: 0 }, 1], [200, { ok: true, document: null }, 1], before], 'empty queue: nothing written');
-  const a = await submitted('P10'); pullLog.length = 0;
+  const a = await submitted('P10');
   const polled = await H({ body: { action: 'poll' } }), leased = await H({ body: { action: 'lease' } }), l = (leased[1] as { document: P.LeasedDocument }).document;
   eq([polled[1], await H({ body: { action: 'result', ...good(l) } }), state(a.id)], [{ ok: true, waiting: 1, released: 0 }, [200, { ok: true, outcome: 'released' }, 1], 'passed|clean|careers-cv|t|-'], 'poll, lease, result');
+  eq(pullLog.filter((x) => x.includes('scanner_identity_refused')).length <= 1, true, 'ten refused callers within a minute: at most one log line');
   const logs = pullLog.join('\n'); eq([logs.includes(l.ticket), logs.includes(l.download_url), /token=|example\.invalid|CV\.pdf|Bearer/.test(logs), logs.includes(a.id)], [false, false, false, true], 'log contents');
+});
+
+await check('P11 [mock worker] review corrections: an ended lease is counted once however many requests see it; a document whose state changed after the queue was read is not leased; a staff-bucket copy of an unreleased document is removed before it is inspected again', async () => {
+  park(); const a = await submitted('P11 a'); await lease(a); expireLease(a.id);
+  const rs = await Promise.all(Array.from({ length: 8 }, () => P.leaseNext(pullDeps(), WORKER)));
+  eq([rs.map((r) => r.body['document']).filter(Boolean).length, attemptsOf(a.id), state(a.id)], [0, '1', 'pending|failed|careers-cv-quarantine|f|scanner_error'], 'eight simultaneous requests after one ended lease: one attempt');
+  const b = await submitted('P11 b'), stale = await qrow(b.id); const lb = await lease(b); eq(outcomeOf(await submit(good(lb, 'rejected', 'clean'))), 'blocked', 'b rejected');
+  eq([await P.leaseDocument(pullDeps(), WORKER, stale), lockOf(b.id)], [null, '-'], 'a queue row read before the rejection no longer leases the document');
+  const c = await stuckDoc('P11 c'); store.objects.set(`careers-cv/${c.storage_path}`, pdf('P11 leftover copy'));
+  sql(`set session_replication_role=replica; update public.careers_application_documents set inspected_at=now()-interval '25 hours', scanned_at=now()-interval '25 hours' where id='${c.id}'`, 'supabase_admin');
+  const lc = await lease(c); eq(inBuckets(c.storage_path), [true, false], 'leftover copy removed at the lease');
+  eq([outcomeOf(await submit(good(lc, 'rejected', 'clean'))), inBuckets(c.storage_path), state(c.id)], ['blocked', [true, false], 'rejected|clean|careers-cv-quarantine|f|-'], 'rejected on re-inspection: nothing of it is left in the staff bucket');
+});
+await check('P12 [mock worker] review correction: a release the database recorded but whose answer was lost is kept (the file is not taken away from a released document); a release whose state cannot be confirmed leaves the copy for the next run, which completes it', async () => {
+  const lost: Db = { rpc: (f, a) => db.rpc(f, a), select: (t, q) => db.select(t, q), update: async (t, q, p) => { const n = await db.update(t, q, p); if ('released_at' in p) throw new Error('answer lost'); return n; } };
+  const a = await submitted('P12 a'), la = await P.leaseDocument(pullDeps({ db: lost }), WORKER, await qrow(a.id));
+  eq([outcomeOf(await P.submitResult(pullDeps({ db: lost }), WORKER, good(la!))), state(a.id), inBuckets(a.storage_path)], ['released', 'passed|clean|careers-cv|t|-', [false, true]], 'recorded, answer lost');
+  const blind: Db = { rpc: (f, a2) => db.rpc(f, a2), select: (t, q) => { if (q.startsWith('select=released_at,bucket')) throw new Error('unreachable'); return db.select(t, q); }, update: async (t, q, p) => { if ('released_at' in p) throw new Error('unreachable'); return db.update(t, q, p); } };
+  park(); const b = await submitted('P12 b'), lb = await P.leaseDocument(pullDeps({ db: blind }), WORKER, await qrow(b.id));
+  eq([outcomeOf(await P.submitResult(pullDeps({ db: blind }), WORKER, good(lb!))), state(b.id), inBuckets(b.storage_path)], ['retry', 'passed|clean|careers-cv-quarantine|f|-', [true, true]], 'not recorded and not confirmable: the copy waits');
+  due(b.id); const p = await P.poll(pullDeps()); eq([p.body['released'], state(b.id), inBuckets(b.storage_path)], [1, 'passed|clean|careers-cv|t|-', [false, true]], 'completed by the next poll');
 });
 
 // ---- The REAL worker (Python, qpdf + ClamAV) against this backend over HTTP. MOCK: Google (metadata server and key
@@ -735,7 +758,7 @@ if (ENV['SCANNER_DIR'] && CORPUS && existsSync(CORPUS) && ENV['SCANNER_SIGNATURE
   const http = Bun.serve({ port: 0, hostname: '127.0.0.1', idleTimeout: 120, async fetch(req) {
     const u = new URL(req.url);
     if (u.pathname.startsWith('/computeMetadata/')) return req.headers.get('metadata-flavor') === 'Google' ? new Response(mint(u.searchParams.get('audience') ?? ''), { headers: { 'Metadata-Flavor': 'Google' } }) : new Response('', { status: 403 });
-    if (u.pathname === '/functions/v1/careers-scanner') { const r = await P.handleScanner({ method: req.method, authorization: req.headers.get('authorization'), body: () => readBoundedJson(req) }, { ...pullDeps(), verify }); return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } }); }
+    if (u.pathname === '/functions/v1/careers-scanner') { const r = await P.handleScanner({ method: req.method, identity: req.headers.get(P.IDENTITY_HEADER), body: () => readBoundedJson(req) }, { ...pullDeps(), verify }); return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } }); }
     const link = store.links.find((x) => x.url === req.url), bytes = link ? store.objects.get(`${link.bucket}/${link.path}`) : undefined;
     return bytes ? new Response(bytes as BodyInit, { headers: { 'Content-Type': 'application/pdf' } }) : new Response('{}', { status: link ? 404 : 403 });
   } });

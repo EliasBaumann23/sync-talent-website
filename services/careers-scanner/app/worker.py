@@ -8,19 +8,22 @@ admits only the scheduler's dedicated identity. One run:
 
 The worker has no database or storage credential, cannot release anything, keeps no document after a report, and logs
 identifiers and codes only: never a token, a ticket or a link. Standard library only."""
-import hashlib, http.client, json, re, ssl, time
+import base64, hashlib, http.client, json, os, re, resource, ssl, time, uuid
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
-from . import server as srv
+from . import clam, server as srv
 from .identity import Identity, IdentityUnavailable
 from .policy import MAX_BYTES
 
-# Limits of one run (reasons: README, "Pull worker"). Cloud Run's request timeout is set to 600 s; a run ends by 540 s.
+# Limits of one run (reasons: README, "Pull worker"). Cloud Run's request timeout is set to 600 s; a run ends by 570 s.
 MAX_DOCUMENTS_PER_RUN = 20
-RUN_BUDGET_S = 540
-DOWNLOAD_TIMEOUT_S, DOCUMENT_BUDGET_S, RESULT_TIMEOUT_S, BACKEND_TIMEOUT_S = 10, 36, 90, 15
-PER_DOCUMENT_RESERVE_S = DOWNLOAD_TIMEOUT_S + DOCUMENT_BUDGET_S + RESULT_TIMEOUT_S + 4      # 140: a document is leased only if all of it still fits
+RUN_BUDGET_S = 570
+# The backend may complete interrupted releases inside a poll and releases a document inside a result: both can take as
+# long as one backend invocation (it stops its own work at 135 s; the platform ends it at 150 s).
+DOWNLOAD_TIMEOUT_S, DOCUMENT_BUDGET_S, RESULT_TIMEOUT_S, BACKEND_TIMEOUT_S, POLL_TIMEOUT_S = 10, 36, 150, 15, 150
+PER_DOCUMENT_RESERVE_S = DOWNLOAD_TIMEOUT_S + DOCUMENT_BUDGET_S + RESULT_TIMEOUT_S + 4      # 200: a document is leased only if all of it still fits
 MAX_ANSWER_BYTES = 16_384
+IDENTITY_HEADER = 'X-Careers-Scanner-Identity'
 
 BACKEND = re.compile(r'^https://[a-z0-9]{20}\.supabase\.co/functions/v1/careers-scanner$')
 LOCAL = re.compile(r'^http://127\.0\.0\.1:\d{2,5}/functions/v1/careers-scanner$')            # tests only (SCANNER_TEST_LOCAL_BACKEND=1)
@@ -61,13 +64,18 @@ class Backend:
     def _connect(self, timeout: float):
         return http.client.HTTPSConnection(self.netloc, timeout=timeout, context=ssl.create_default_context()) if self.secure else http.client.HTTPConnection(self.netloc, timeout=timeout)
 
-    def call(self, body: dict, timeout: float) -> dict:
-        token = self.identity.token(); raw = json.dumps(body, separators=(',', ':')).encode(); deadline = time.monotonic() + timeout; c = self._connect(timeout)
+    def post(self, body: dict, token: str | None, timeout: float) -> tuple[int, bytes]:
+        """One request. The identity token travels in its own header, never in "Authorization" and never in the address."""
+        raw = json.dumps(body, separators=(',', ':')).encode(); deadline = time.monotonic() + timeout; c = self._connect(timeout)
         try:
-            c.request('POST', self.path, body=raw, headers={'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'})
-            r = c.getresponse(); data = _read(c, r, MAX_ANSWER_BYTES, deadline)
+            c.request('POST', self.path, body=raw, headers={'Content-Type': 'application/json', **({IDENTITY_HEADER: token} if token else {})})
+            r = c.getresponse(); return r.status, _read(c, r, MAX_ANSWER_BYTES, deadline)
         except (OSError, http.client.HTTPException): raise BackendError(0) from None
         finally: c.close()
+
+    def call(self, body: dict, timeout: float) -> dict:
+        status, data = self.post(body, self.identity.token(), timeout)
+        r = type('R', (), {'status': status})
         if r.status != 200 or len(data) > MAX_ANSWER_BYTES: raise BackendError(r.status)
         try: out = json.loads(data)
         except ValueError: raise BackendError(r.status) from None
@@ -116,7 +124,7 @@ def run_once(engine, backend: Backend, budget: float = RUN_BUDGET_S, max_documen
     def done(status: int, **more) -> tuple[int, dict]:
         out.update(more); srv.log('run_finished', seconds=round(time.monotonic() - t0, 1), **{k: v for k, v in out.items() if k != 'ok'}); return status, out
 
-    try: waiting = backend.call({'action': 'poll'}, BACKEND_TIMEOUT_S).get('waiting')
+    try: waiting = backend.call({'action': 'poll'}, POLL_TIMEOUT_S).get('waiting')
     except IdentityUnavailable: return done(503, ok=False, error='identity_unavailable')
     except BackendError as e: return done(503, ok=False, error='backend_unavailable', backend_status=e.status)
     out['waiting'] = waiting if isinstance(waiting, int) and not isinstance(waiting, bool) and waiting > 0 else 0
@@ -147,3 +155,83 @@ def run_once(engine, backend: Backend, budget: float = RUN_BUDGET_S, max_documen
         out['reported' if outcome else 'unreported'] += 1
         srv.log('document_reported', request_id=lease['request_id'], document_id=lease['document_id'], outcome=outcome)
     return done(200 if out['ok'] else 503)
+
+
+# ---- Hosted qualification (POST /v1/qualify, only while SCANNER_QUALIFY=1) ------------------------------------------
+# Synthetic input only, generated here; nothing is read from the caller, nothing is leased, no document of the backend is
+# touched. Reports identifiers, codes and timings: never a token.
+def synthetic_pdf(catalog: bytes = b'', extra: tuple = (), resources: bytes = b'') -> bytes:
+    stream = b'BT /F1 12 Tf 72 770 Td (Synthetic qualification document. No personal data.) Tj ET'
+    objects = [b'<< /Type /Catalog /Pages 2 0 R' + catalog + b' >>', b'<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+               b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >>' + resources + b' >> /Contents 4 0 R >>',
+               b'<< /Length %d >>\nstream\n' % len(stream) + stream + b'\nendstream', b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>', *extra]
+    out = bytearray(b'%PDF-1.4\n%\xe2\xe3\xcf\xd3\n'); offsets = []
+    for i, body in enumerate(objects, 1): offsets.append(len(out)); out += b'%d 0 obj\n' % i + body + b'\nendobj\n'
+    xref = len(out); out += b'xref\n0 %d\n0000000000 65535 f \n' % (len(objects) + 1) + b''.join(b'%010d 00000 n \n' % o for o in offsets)
+    out += b'trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n' % (len(objects) + 1, xref)
+    return bytes(out)
+
+
+def _claims(token: str) -> tuple[dict, dict]:
+    part = lambda p: json.loads(base64.urlsafe_b64decode(p + '=' * (-len(p) % 4)))
+    h, c, _ = token.split('.'); return part(h), part(c)
+
+
+def _mb(path: str):
+    try:
+        with open(path) as f: v = f.read().strip()
+        return round(int(v) / 1048576, 1) if v.isdigit() else v
+    except OSError: return None
+
+
+def qualify(engine, backend: Backend) -> tuple[int, dict]:
+    t0 = time.monotonic(); checks = {}; out = {'ok': False, 'policy': srv.POLICY_VERSION, 'checks': checks}
+
+    def done() -> tuple[int, dict]:
+        peak = lambda who: round(resource.getrusage(who).ru_maxrss / 1024, 1)
+        checks['resources'] = {'service_peak_mb': peak(resource.RUSAGE_SELF), 'children_peak_mb': peak(resource.RUSAGE_CHILDREN), 'container_now_mb': _mb('/sys/fs/cgroup/memory.current'),
+                               'container_peak_mb': _mb('/sys/fs/cgroup/memory.peak'), 'container_limit_mb': _mb('/sys/fs/cgroup/memory.max'), 'since_process_start_s': round(time.time() - engine.started_at, 1)}
+        out['seconds'] = round(time.monotonic() - t0, 1); out['ok'] = all(c.get('ok', True) for c in checks.values())
+        srv.log('qualification', **out); return 200, out
+
+    # 1 The identity the platform gives this instance (claims only; the token itself is never reported).
+    t = time.monotonic()
+    try: token = backend.identity.token(); header, c = _claims(token)
+    except (IdentityUnavailable, ValueError): checks['identity'] = {'ok': False}; return done()
+    checks['identity'] = {'ok': c.get('aud') == backend.url and c.get('email_verified') is True and header.get('alg') == 'RS256' and bool(header.get('kid')),
+                          'issuer': c.get('iss'), 'audience_is_backend': c.get('aud') == backend.url, 'subject': c.get('sub'), 'email': c.get('email'), 'email_verified': c.get('email_verified'),
+                          'lifetime_s': (c.get('exp') or 0) - (c.get('iat') or 0), 'algorithm': header.get('alg'), 'seconds': round(time.monotonic() - t, 2)}
+
+    # 2 The backend: accepts exactly this identity for exactly this audience; refuses everything else like a missing function.
+    def status(tok, body={'action': 'poll'}):
+        t = time.monotonic()
+        try: s, data = backend.post(body, tok, POLL_TIMEOUT_S)
+        except BackendError: return 0, None, round(time.monotonic() - t, 2)
+        try: parsed = json.loads(data)
+        except ValueError: parsed = None
+        return s, parsed, round(time.monotonic() - t, 2)
+    polls = [status(token) for _ in range(3)]
+    checks['backend_accepts_identity'] = {'ok': all(s == 200 and isinstance(b, dict) and b.get('ok') is True for s, b, _ in polls), 'statuses': [s for s, _, _ in polls], 'seconds': [x for _, _, x in polls],
+                                          'waiting': polls[0][1].get('waiting') if isinstance(polls[0][1], dict) else None}
+    try: other = Identity('https://qualification.invalid/another-audience', backend.identity.host, backend.identity.timeout).token()
+    except IdentityUnavailable: other = None
+    i = len(token) - 40; flipped = token[:i] + ('A' if token[i] != 'A' else 'B') + token[i + 1:]      # one character of the signature
+    for name, tok in (('backend_refuses_another_audience', other), ('backend_refuses_altered_token', flipped), ('backend_refuses_no_identity', None)):
+        s = status(tok)[0] if (tok or name.endswith('no_identity')) else -1
+        checks[name] = {'ok': s == 404, 'status': s}
+
+    # 3 The engine: a real cold start with a real signature update, as a first working run would see it.
+    t = time.monotonic(); engine.ensure_started(); sig = srv.ready_within(engine, t + 420)
+    checks['engine'] = {'ok': bool(sig.get('usable')), 'code': sig.get('code'), 'ready_after_s': round(time.monotonic() - t, 1), 'signature_version': sig.get('version'), 'signatures_built_at': sig.get('built_at'),
+                        'signature_age_hours': sig.get('age_hours'), 'update_attempts': engine.update_attempts, 'update_confirmed': engine.last_update_ok > 0}
+    if not sig.get('usable'): return done()
+
+    # 4 Both checks on synthetic input: a clean PDF, a PDF with active content, and the standard harmless antivirus test string.
+    script = (b'<< /Type /Action /S /JavaScript /JS (app.alert\\(1\\);) >>',)
+    cases = (('synthetic_clean_pdf', synthetic_pdf(), 'passed', 'clean'), ('synthetic_pdf_with_active_content', synthetic_pdf(b' /OpenAction 6 0 R', script), 'rejected', 'clean'),
+             ('antivirus_test_string', clam.TEST_STRING, 'rejected', 'infected'), ('antivirus_test_string_in_pdf', synthetic_pdf(extra=(b'<< /Length %d >>\nstream\n' % len(clam.TEST_STRING) + clam.TEST_STRING + b'\nendstream',), resources=b' /E 6 0 R'), None, 'infected'))
+    for name, data, want_pdf, want_scan in cases:
+        t = time.monotonic(); r = srv.process(engine, data, str(uuid.uuid4()), str(uuid.uuid4()), hashlib.sha256(data).hexdigest(), time.monotonic() + DOCUMENT_BUDGET_S)
+        pdf, scan = r['pdf_inspection']['result'], r['malware_scan']['result']
+        checks[name] = {'ok': (want_pdf is None or pdf == want_pdf) and scan == want_scan, 'pdf': pdf, 'reasons': r['pdf_inspection']['reasons'][:5], 'scan': scan, 'seconds': round(time.monotonic() - t, 2), 'bytes': len(data)}
+    return done()

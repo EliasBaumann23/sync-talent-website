@@ -122,7 +122,16 @@ export async function releaseStoredPair(d: ReleaseDeps, doc: StoredDoc): Promise
   // The database refuses the release if the pair is older than the reuse period, was replaced, or the document was erased.
   let n = 0;
   try { n = await d.db.update('careers_application_documents', `id=eq.${doc.id}&released_at=is.null&inspection_status=eq.passed&scan_status=eq.clean`, { bucket: d.releasedBucket, released_at: new Date().toISOString() }); }
-  catch { d.log('release_refused', { document: doc.id }); }
+  catch {
+    d.log('release_refused', { document: doc.id });
+    // Refused, or the answer was lost after the database had already recorded the release. Only the row says which. A
+    // release that did happen is completed; if the row cannot be read either, the copy is left for the next run to
+    // reconcile (it is replaced or removed there) rather than taken away from under a release that may exist.
+    try {
+      const row = (await d.db.select<{ released_at: string | null; bucket: string }>('careers_application_documents', `select=released_at,bucket&id=eq.${doc.id}`))[0];
+      if (row?.released_at && row.bucket === d.releasedBucket) n = 1;
+    } catch { d.log('release_unconfirmed', { document: doc.id }); return 'retry'; }
+  }
   if (n !== 1) { await d.store.remove(d.releasedBucket, [doc.storage_path]); return 'retry'; }   // the database refused: nothing stays in the staff bucket
   await d.store.remove(d.quarantineBucket, [doc.storage_path]);
   return 'released';

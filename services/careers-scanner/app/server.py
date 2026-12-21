@@ -45,6 +45,7 @@ class Config:
     metadata_host = os.environ.get('GCE_METADATA_HOST', 'metadata.google.internal')  # never set in production
     local_backend = os.environ.get('SCANNER_TEST_LOCAL_BACKEND') == '1'              # tests only: a backend on 127.0.0.1
     direct_api = os.environ.get('SCANNER_DIRECT_API') == '1'                         # tests only: the push endpoints
+    qualify = os.environ.get('SCANNER_QUALIFY') == '1'                               # hosted qualification only: POST /v1/qualify (synthetic input, no lease)
 
 
 # Request budgets (ATLAS-SCN-04). /v1/inspect: 8 read + 2 wait + 12 inspection + 22 scan = 44 <= 45. /readyz: either the
@@ -282,8 +283,8 @@ def make_handler(engine: Engine, backend=None):
 
         def log_message(self, *_): pass            # no access log: paths and headers stay out of the logs
 
-        def _send(self, status: int, body: dict, close: bool = False) -> None:
-            raw = json.dumps(body, separators=(',', ':')).encode()[:4096]
+        def _send(self, status: int, body: dict, close: bool = False, limit: int = 4096) -> None:
+            raw = json.dumps(body, separators=(',', ':')).encode()[:limit]
             self.send_response(status); self.send_header('Content-Type', 'application/json'); self.send_header('Cache-Control', 'no-store')
             self.send_header('X-Content-Type-Options', 'nosniff'); self.send_header('Content-Length', str(len(raw)))
             if close: self.send_header('Connection', 'close'); self.close_connection = True
@@ -317,6 +318,7 @@ def make_handler(engine: Engine, backend=None):
         def do_POST(self):
             deadline = time.monotonic() + REQUEST_BUDGET_S; self.connection.settimeout(engine.cfg.read_timeout_s)
             if self.path == '/v1/run': return self._run()
+            if self.path == '/v1/qualify' and engine.cfg.qualify: return self._run(qualify=True)
             if self.path != '/v1/inspect' or not direct: return self._send(404, {'error': 'not_found'}, close=True)
             engine.ensure_started()
             h = self.headers
@@ -353,14 +355,14 @@ def make_handler(engine: Engine, backend=None):
                 busy.release()
                 if engine.ready.is_set() and not engine.alive(): os._exit(70)     # the daemon died: let the platform replace this instance
 
-        def _run(self):
+        def _run(self, qualify: bool = False):
             """One pull run. Nothing is read from the caller: whoever may invoke the service can start a run, nothing more."""
             from . import worker
             if backend is None: return self._send(503, {'ok': False, 'error': 'not_configured'}, close=True)
             if not busy.acquire(blocking=False): return self._send(429, {'ok': False, 'error': 'busy'}, close=True)      # an overlapping run does nothing
             try:
-                status, body = worker.run_once(engine, backend)
-                self._send(status, body, close=True)
+                status, body = worker.qualify(engine, backend) if qualify else worker.run_once(engine, backend)
+                self._send(status, body, close=True, limit=16384)
             except Exception as e:
                 log('run_failed', kind=type(e).__name__)
                 try: self._send(500, {'ok': False, 'error': 'internal'}, close=True)

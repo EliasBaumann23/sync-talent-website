@@ -1,6 +1,6 @@
 # Careers scanner, Revision 3: keyless Google-hosted pull architecture
 
-21 Dec 2026. **Local implementation and local tests only.** Nothing was enabled, created, deployed, migrated or billed.
+21 Dec 2026, updated the same day after the final technical review (section 9). **Local implementation and local tests only.** Nothing was enabled, created, deployed, migrated or billed.
 Supersedes the key-based sign-in of Revision 2. PDF policy 1.1.0, the ClamAV engine, Migration D and the candidate and
 recruiter screens are unchanged.
 
@@ -12,6 +12,7 @@ Cloud Scheduler (identity: careers-scanner-trigger)
    v
 Cloud Run "careers-scanner" (identity: careers-scanner-runtime, no roles, no key)
    | token from the metadata server: audience = the backend address, format=full
+   | sent in the header X-Careers-Scanner-Identity (never "Authorization", which the Supabase gateway inspects)
    | 1 poll   ------------------------------>  Supabase function careers-scanner
    |    <- waiting: n                              verifies the token (Google keys, issuer, audience,
    |    n = 0: the run ends; the engine is            expiry, numeric subject, verified e-mail)
@@ -31,7 +32,7 @@ Cloud Run "careers-scanner" (identity: careers-scanner-runtime, no roles, no key
    |                                               passed + clean + database agrees:
    |                                               RELEASE here: read quarantine, hash, write staff
    |                                               bucket, read back, mark released, remove quarantine
-   v  repeat 3-6, at most 20 documents or until 140 s of the run's 540 s are no longer available
+   v  repeat 3-6, at most 20 documents or until 200 s of the run's 570 s are no longer available
 ```
 
 **Who releases.** Only the Supabase function `careers-scanner`. The worker has no storage or database access; it never
@@ -48,11 +49,11 @@ ticket works once.
 | Limit | Value | Reason |
 | --- | --- | --- |
 | Documents per run | 20 | At a 15-minute schedule: up to 1,920 a day, far above 1,000 a month; small enough that one run stays inside its budget at the measured local speed (20 documents incl. engine start: 18 s) |
-| Run duration | 540 s; Cloud Run timeout 600 s | Leaves room for the worst reviewed engine start (45 s update + 180 s load) plus one whole document |
-| Per document | 140 s reserve: 10 s download, 36 s both checks (12 + 22 + margin), 90 s report | A document is leased only if all of it still fits in the run |
-| Lease | 300 s | Longer than the 140 s a document can take; ends by itself |
+| Run duration | 570 s; Cloud Run timeout 600 s; Scheduler attempt deadline 630 s, no retries | Leaves room for the longest poll (150 s), the worst reviewed engine start (45 s update + 180 s load) or one whole document |
+| Per document | 200 s reserve: 10 s download, 36 s both checks (12 + 22 + margin), 150 s report | A document is leased only if all of it still fits in the run. A report includes the release and may take as long as one backend invocation |
+| Lease | 300 s | Longer than the 200 s a document can take; ends by itself |
 | Download link | 120 s, one object | Used once, immediately after the lease |
-| Backend invocation | work stops at 135 s; processing lock 180 s | The platform limit is 150 s (to be confirmed hosted) |
+| Backend invocation | work stops at 135 s; processing lock 180 s | Supabase documents 150 s wall clock on the Free plan (400 s paid), 150 s idle timeout, 2 s processor time, 256 MB |
 | Retry | back-off 15, 30, 60, 120, 240 minutes; failed scans queued again below 5 attempts; nothing after 3 days; database ceiling 12 | Unchanged from Revision 2 and Migration D |
 | Overlap | Cloud Run: 1 instance, 1 request; the worker answers a second run "429 busy" without contacting anything; the row lease prevents two holders in any case | Tested W8, P01, S06 |
 | Interrupted worker | The lease ends; the next lease request counts one attempt and the document waits for its back-off; a late result is refused | Tested P06. A document that keeps interrupting the worker stops after 5 attempts |
@@ -104,7 +105,7 @@ Superseded Revision 2 files: `google.ts`, `scanner.ts`, `housekeeping.ts`, `care
 `clam.py`, `conf/`, `Dockerfile`, `requirements.txt`, `careers-apply`, `address.ts`, `apply.ts`, everything under
 `database/`. `CAREERS_SCANNER_URL`, `CAREERS_SCANNER_AUDIENCE` and `CAREERS_SCANNER_SA_KEY` no longer exist.
 
-## 6. Cost model (list prices recorded 17 Dec 2026, not re-read; nothing measured on Google Cloud)
+## 6. Cost model (official list prices re-read 21 Dec 2026; nothing measured on Google Cloud)
 
 1 vCPU, 2 GiB, billed per request second: USD 0.000029. Free each month: 180,000 billed seconds at this size.
 2,880 polls a month (every 15 minutes). 72 billed seconds per CV (every CV alone in a run with a cold engine start,
@@ -124,68 +125,37 @@ Expected charge in every cell: USD 0, **if** the free allowance applies as publi
 under the USD 5 planning envelope. The envelope would be exceeded only if an empty poll cost more than about 35 s at
 1,000 CVs; polling every 30 minutes halves the polling share.
 
-Other items: Cloud Scheduler, 1 job (free allowance: 3 jobs per billing account, from memory); image storage about
-USD 0 to 0.08 (three images, estimate); builds: one manual build a month, minutes inside the free allowance;
-signature download and CV download into Cloud Run: inbound, not charged; outbound requests to Supabase: a few MB;
-logs: a few MB against 50 GiB. Supabase side: at most about 6,000 function calls a month; each CV is read once by the
-worker and once for release (1 to 2 GB at 1,000 CVs of 1 MB against 5 GB on Free; exceeded at 10 MB each, as recorded).
+Prices re-read 21 Dec 2026: Cloud Run USD 0.000024 per vCPU-second, USD 0.0000025 per GiB-second, USD 0.40 per
+million requests, free each month per billing account 180,000 vCPU-seconds, 360,000 GiB-seconds, 2 million requests
+(us-east4 is a Tier 1 region). Cloud Scheduler: 3 jobs free per billing account, then USD 0.10 per job per 31 days; a
+paused job counts; this design uses 1 (2 during qualification). Artifact Registry: 0.5 GB free, then about USD 0.10 per
+GB per month; one image of an estimated 0.6 to 0.9 GB: USD 0.01 to 0.04. Cloud Build: 2,500 build-minutes free per
+month, then USD 0.006 per minute; one build of 5 to 10 minutes: at most USD 0.06. Networking: downloads into Cloud Run
+are not charged; requests to Supabase are a few MB. Logging: a few MB against 50 GiB. Supabase: at most about 6,000
+function calls a month against 500,000; each CV is read once by the worker and once for release.
 
-## 7. Deployment runbook — DOCUMENTATION ONLY, NOT EXECUTED
+The budget alert on the billing account is an alert, not a spending limit. Its scope and currency are printed by
+`gcp-preflight.sh`; they are NOT VERIFIED until that script has run.
 
-Each step needs Elias's authorization. No organization policy is changed. Flags are written from knowledge of the
-CLI and must be checked against `--help` when executed. If any binding is refused by a policy: stop and report.
+## 7. Deployment: scripts in `deploy/careers-scanner/` (NOT EXECUTED; needs the consolidated authorization)
 
-```powershell
-$P="sync-talent-atlas-scanner"; $R="us-east4"; $REF="whshftshatlasonqjsxe"
-$SA="$P.iam.gserviceaccount.com"; $BACKEND="https://$REF.supabase.co/functions/v1/careers-scanner"
-# 1 APIs (four)
-gcloud services enable run.googleapis.com artifactregistry.googleapis.com cloudbuild.googleapis.com cloudscheduler.googleapis.com --project $P
-# 2 Identities: no keys are created for any of them, ever
-gcloud iam service-accounts create careers-scanner-runtime --project $P --display-name "Careers scanner: runs the container (no roles)"
-gcloud iam service-accounts create careers-scanner-trigger --project $P --display-name "Careers scanner: may start a run"
-gcloud iam service-accounts create careers-scanner-build   --project $P --display-name "Careers scanner: builds the image"
-# 3 Image repository and source bucket, with the build identity's three permissions
-gcloud artifacts repositories create careers --repository-format docker --location $R --project $P
-gcloud artifacts repositories add-iam-policy-binding careers --location $R --project $P --member "serviceAccount:careers-scanner-build@$SA" --role roles/artifactregistry.writer
-gcloud projects add-iam-policy-binding $P --member "serviceAccount:careers-scanner-build@$SA" --role roles/logging.logWriter --condition None
-gcloud storage buckets create "gs://$P-build-source" --project $P --location $R --uniform-bucket-level-access
-gcloud storage buckets add-iam-policy-binding "gs://$P-build-source" --member "serviceAccount:careers-scanner-build@$SA" --role roles/storage.objectViewer
-# 4 Build (from the unpacked package, folder "scanner")
-$IMAGE="$R-docker.pkg.dev/$P/careers/careers-scanner:$(Get-Date -Format yyyyMMdd-HHmm)"
-gcloud builds submit scanner --project $P --region $R --config scanner/cloudbuild.yaml --substitutions "_IMAGE=$IMAGE" `
-  --service-account "projects/$P/serviceAccounts/careers-scanner-build@$SA" --gcs-source-staging-dir "gs://$P-build-source/source"
-# 5 Service: private, one instance, the runtime identity named explicitly
-gcloud run deploy careers-scanner --project $P --region $R --image $IMAGE --service-account "careers-scanner-runtime@$SA" `
-  --no-allow-unauthenticated --ingress all --cpu 1 --memory 2Gi --concurrency 1 --min-instances 0 --max-instances 1 --timeout 600 `
-  --cpu-boost --execution-environment gen2 --set-env-vars "SCANNER_BACKEND_URL=$BACKEND"
-gcloud run services add-iam-policy-binding careers-scanner --project $P --region $R --member "serviceAccount:careers-scanner-trigger@$SA" --role roles/run.invoker
-$URL = gcloud run services describe careers-scanner --project $P --region $R --format "value(status.url)"
-$SUB = gcloud iam service-accounts describe "careers-scanner-runtime@$SA" --project $P --format "value(uniqueId)"
-# 6 Supabase (hosted change; Migration D must be installed): copy careers-apply, careers-housekeeping, careers-scanner and
-#   _shared into supabase/functions, add the three verify_jwt = false entries, then
-supabase functions deploy careers-apply --project-ref $REF; supabase functions deploy careers-housekeeping --project-ref $REF; supabase functions deploy careers-scanner --project-ref $REF
-supabase secrets set --project-ref $REF "CAREERS_SCANNER_SUBJECT=$SUB" "CAREERS_SCANNER_EMAIL=careers-scanner-runtime@$SA"   # identifiers, not secrets
-# 7 Scheduler job, created paused; one run on demand for the hosted verification
-gcloud scheduler jobs create http careers-scanner-poll --project $P --location $R --schedule "*/15 * * * *" --time-zone "Etc/UTC" `
-  --uri "$URL/v1/run" --http-method POST --oidc-service-account-email "careers-scanner-trigger@$SA" --oidc-token-audience $URL `
-  --attempt-deadline 620s --max-retry-attempts 0
-gcloud scheduler jobs pause careers-scanner-poll --project $P --location $R
-gcloud scheduler jobs run   careers-scanner-poll --project $P --location $R
-# 8 Later: resume = activation (separate approval). Rollback: gcloud run services update-traffic careers-scanner --to-revisions <previous>=100
-#   Stop everything at once: pause the job, or remove the run.invoker binding, or unset CAREERS_SCANNER_SUBJECT.
-```
+| Script | Where | Changes anything? |
+| --- | --- | --- |
+| `gcp-preflight.sh` | Google Cloud Shell | No: account, project, billing, budget scope and currency, permissions, existing resources |
+| `gcp-deploy.sh` | Google Cloud Shell | Yes: 4 APIs, 3 keyless service accounts, repository, source bucket, image, private service, 1 invoker binding, 1 paused job |
+| `supabase-deploy.ps1` | Windows PowerShell (`npx.cmd supabase`) | Yes: deploys the 3 functions, sets 2 identifiers |
+| `gcp-qualify.sh` | Google Cloud Shell | Temporary job only; switches qualification mode off at the end |
+| `backend-verify.sh` | anywhere (run by Lovable) | No |
+| `lovable-storage-link-check.py` | Lovable workspace | One temporary synthetic object in quarantine, removed; bucket empty before and after |
+| `gcp-rollback.sh`, `supabase-deploy.ps1 -Rollback` | as above | pause, block, previous revision, delete |
 
-**Roles of the person deploying** (project level, for the setup): Owner, or Service Usage Admin, Service Account
-Admin, Service Account User on the three identities, Cloud Run Admin, Artifact Registry Admin, Cloud Build Editor,
-Cloud Scheduler Admin, Storage Admin, Project IAM Admin.
+Every resource-changing script checks account, project number and package manifest first, asks for the project ID,
+creates only what is missing, stops at the first refusal, and asserts after each IAM step that no key and no public
+binding exists. Command flags were checked against the current CLI reference pages (run deploy, builds submit,
+scheduler jobs create http, billing budgets list). The scripts were dry-run against a stand-in `gcloud` for their
+own logic; Google's behaviour is verified only by running them.
 
-**Service agents** (Google-managed, created when the APIs are enabled): Cloud Run (reads the image), Cloud Scheduler
-(mints the trigger identity's token), Cloud Build, Artifact Registry.
-
-**Bindings whose compatibility with the organization policies is unverified:** (a) roles granted to the project's own
-service accounts under the legacy domain restriction (steps 3 and 5); (b) the automatic role grants to the
-Google-managed service agents, which are outside the Workspace customer; (c) whether the Free Trial account may use
-these four services. No `allUsers` or `allAuthenticatedUsers` binding exists anywhere in this design.
+Not automated on purpose: resuming the Scheduler job (activation is a separate decision) and the image cleanup policy.
 
 ## 8. Hosted verification still required
 
@@ -197,3 +167,31 @@ these four services. No `allUsers` or `allAuthenticatedUsers` binding exists any
 6. The three bindings in section 7 are accepted without a policy change.
 7. Real freshclam update from Cloud Run; behaviour when the update source refuses.
 8. The 150 s function limit; end-to-end with fictional PDFs; then the scanner acceptance items already recorded.
+9. With temporary database records (NOT prepared for hosted): lease expiry, late-result refusal and interrupted-release
+   recovery. The application history is append-only and applications can only be created through the switched-off
+   native path, so such records could not be removed again to the baseline. Covered locally (P03, P06, P09, P11, P12,
+   S05 to S07) and to be run on hosted with a fictional vacancy in the consolidated acceptance test before launch.
+
+## 9. Final technical review (21 Dec 2026): defects found and corrected
+
+| Area | Finding | Correction | Test |
+| --- | --- | --- | --- |
+| B | Several simultaneous lease requests could each count an attempt for one ended lease | The request must replace exactly the ended lease it saw | P11 |
+| B | A document could be leased from a queue row read before its state changed | The lease update re-checks that the row still awaits a verdict | P11 |
+| C | A release recorded by the database whose answer was lost: the staff copy was removed from under a released document | The row is read again; a recorded release is completed; an unconfirmable one leaves the copy for the next run | P12 |
+| C | A staff-bucket copy left by an interrupted release stayed for good if the document was then rejected or its results expired | Removed whenever the document is leased again or its ended lease is counted | P11 |
+| F | The token travelled in `Authorization`, which the Supabase gateway parses | Own header `X-Careers-Scanner-Identity`; functions deployed with `verify_jwt = false` | W2, P10 |
+| G | Every refused caller wrote a log line | At most one line a minute | P10 |
+| H | The worker waited 15 s for a poll and 90 s for a report; the backend may take up to 135 s for either | 150 s for both; run 570 s; reserve 200 s | W15 |
+| A | A ticket had several accepted spellings (unused bits of its encoding) | One spelling only | P04, T01 |
+
+Reviewed without change. A: the ticket key is derived inside the function from the platform's service key with a
+fixed label and used for nothing else; rotating the service key invalidates tickets of at most 300 s, which then count
+as one interrupted attempt. B: the database lease stays authoritative across instances, revisions and Scheduler
+retries (retries are also switched off). D: signatures are verified before every lease; nothing is leased on any
+doubt. E: hosted read-only check on 21 Dec: Migration D revision 1 installed (function checksums equal), vacancy and
+history checksums unchanged, 0 applications, 0 documents, 0 stored objects, both buckets private, native applications
+off, the backend role holds the table rights the lease uses. G: body read only after verification, 16 KB at most.
+
+Open requirement for the erasure process (not built yet): erasing a document must remove its path from both buckets.
+

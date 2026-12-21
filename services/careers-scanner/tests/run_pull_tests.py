@@ -46,15 +46,16 @@ class Mock:
             def do_GET(self):
                 if self.path.startswith('/computeMetadata/'):
                     mock.meta.append({'path': self.path, 'flavor': self.headers.get('Metadata-Flavor')})
-                    aud = mock.audience or mock.url
-                    token = f"{b64(b'{}')}.{b64(json.dumps({'aud': aud, 'exp': time.time() + 3600}).encode())}.{b64(os.urandom(24))}"; mock.tokens.add(token)
+                    from urllib.parse import parse_qs, urlsplit
+                    aud = mock.audience or parse_qs(urlsplit(self.path).query).get('audience', [mock.url])[0]
+                    token = f"{b64(json.dumps({'alg': 'RS256', 'kid': 'mock'}).encode())}.{b64(json.dumps({'iss': 'https://accounts.google.com', 'aud': aud, 'sub': '112233445566778899001', 'email': 'careers-scanner-runtime@fictional-project.iam.gserviceaccount.com', 'email_verified': True, 'iat': int(time.time()), 'exp': int(time.time()) + 3600}).encode())}.{b64(os.urandom(64))}"; mock.tokens.add(token)
                     return self._send(200, token.encode(), {'Metadata-Flavor': mock.flavor} if mock.flavor else {})
                 d = mock.docs.get(self.path.split('?')[0].rsplit('careers-cv-quarantine/', 1)[-1]); mock.downloads.append(self.path.split('?')[0])
                 if not d or d['mode'] == 'missing': return self._send(404, b'{}')
                 if d['mode'] == 'redirect': return self._send(302, b'', {'Location': f'{mock.origin}/elsewhere'})
                 self._send(200, d['bytes'][:-5] if d['mode'] == 'short' else d['bytes'] + b'xxxxx' if d['mode'] == 'long' else d['bytes'])
             def do_POST(self):
-                body = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)) or b'{}'); auth = self.headers.get('Authorization') or ''
+                body = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)) or b'{}'); auth = self.headers.get('X-Careers-Scanner-Identity') or ''; assert not self.headers.get('Authorization')
                 mock.calls.append({'action': body.get('action'), 'auth': auth, 'path': self.path, 'at': time.monotonic()})
                 if body.get('action') == 'poll':
                     time.sleep(mock.poll_delay); return self._send(200, json.dumps({'ok': True, 'waiting': min(10, len(mock.queue)), 'released': 0}).encode())
@@ -118,9 +119,9 @@ check(f'W1 [MOCK BACKEND] empty queue: the run asks once and ends; the scanning 
       (s1, s2) == (200, 200) and b1 == {'ok': True, 'waiting': 0, 'engine': 'not_started', 'leased': 0, 'reported': 0, 'unreported': 0} and b2 == b1 and children(svc) == [] and not os.path.exists(os.path.join(svc['run'], 'clamd.sock'))
       and not [e for e in ev if e['event'] in ENGINE_EVENTS] and [c['action'] for c in mock.calls] == ['poll', 'poll'], f'{s1} {b1} {s2} {b2} children={children(svc)} {[e["event"] for e in ev]} {[c["action"] for c in mock.calls]}')
 m = mock.meta[0] if mock.meta else {}
-check('W2 [MOCK metadata server] identity: one token request with the Metadata-Flavor header, for exactly the backend address as audience, format=full; the token is cached and sent as the bearer of every backend call; no key file or secret is configured',
+check('W2 [MOCK metadata server] identity: one token request with the Metadata-Flavor header, for exactly the backend address as audience, format=full; the token is cached and sent in its own header (never "Authorization") with every backend call; no key file or secret is configured',
       len(mock.meta) == 1 and m['flavor'] == 'Google' and m['path'] == '/computeMetadata/v1/instance/service-accounts/default/identity?audience=' + mock.url.replace(':', '%3A').replace('/', '%2F') + '&format=full'
-      and all(c['auth'].startswith('Bearer ') and c['auth'][7:] in mock.tokens and c['path'] == '/functions/v1/careers-scanner' for c in mock.calls) and not [k for k in os.environ if 'SA_KEY' in k], f'{mock.meta} {mock.calls}')
+      and all(c['auth'] in mock.tokens and c['path'] == '/functions/v1/careers-scanner' for c in mock.calls) and not [k for k in os.environ if 'SA_KEY' in k], f'{mock.meta} {mock.calls}')
 d = mock.add(GOOD); s3, b3, _ = call(svc, 'GET', '/readyz'); h = {'Content-Type': 'application/pdf', 'X-Request-Id': d['request'], 'X-Document-Id': d['id'], 'X-Content-Sha256': d['sha']}
 s4, b4, _ = call(svc, 'POST', '/v1/inspect', body=GOOD, headers=h); s5, _, _ = call(svc, 'GET', '/v1/run'); s6, _, _ = call(svc, 'POST', '/v1/run/x')
 check('W3 the earlier push endpoints are closed: /readyz and /v1/inspect answer 404 and start nothing; only POST /v1/run exists', (s3, s4, s5, s6) == (404, 404, 404, 404) and children(svc) == [], f'{s3} {s4} {s5} {s6} {children(svc)}')
@@ -208,10 +209,21 @@ check('W13 [real ClamAV] fail closed: not enough time left for a whole document 
       (o1['leased'], n1) == (0, ['poll']) and (st2, o2['engine'], o2['leased'], n2) == (200, 'signatures_not_verified', 0, ['poll']) and (o3['engine'], o3['leased'], o3['reported'], n3) == ('ready', 1, 1, ['poll', 'lease', 'result', 'lease']), f'{o1} {n1} | {o2} {n2} | {o3} {n3}')
 blind = srv.Engine(C); blind.proc = P(); blind.ready.set(); blind.requested = True; blind.sock = os.path.join(tempfile.mkdtemp(), 'none'); mock.reset(); mock.add(GOOD); st, o = worker.run_once(blind, be)
 check('W14 [MOCK ENGINE] an engine that does not answer: nothing is leased, nothing is reported', (o['leased'], o['reported'], [c['action'] for c in mock.calls]) == (0, 0, ['poll']) and o['engine'] != 'ready', f'{st} {o}')
-check('W15 limits: one document fits its reserve (10 download + 36 checks + 90 report + 4 = 140 s); the 12 s inspection and 22 s scan fit the 36 s document budget; a run (540 s) ends before the 600 s platform timeout; the reserve is shorter than the 300 s lease',
-      worker.PER_DOCUMENT_RESERVE_S == 140 and srv.Config.inspect_timeout_s + srv.Config.scan_timeout_s + 2 <= worker.DOCUMENT_BUDGET_S and worker.RUN_BUDGET_S < 600 and worker.PER_DOCUMENT_RESERVE_S < 300
+check('W15 limits: one document fits its reserve (10 download + 36 checks + 150 report + 4 = 200 s); the 12 s inspection and 22 s scan fit the 36 s document budget; a run (570 s) ends before the 600 s platform timeout; the reserve is shorter than the 300 s lease; a poll or report may take as long as one backend invocation (150 s); after the longest poll the worst engine start and one document still fit',
+      worker.PER_DOCUMENT_RESERVE_S == 200 and worker.POLL_TIMEOUT_S >= 150 and worker.RESULT_TIMEOUT_S >= 150 and worker.RUN_BUDGET_S - worker.POLL_TIMEOUT_S - worker.PER_DOCUMENT_RESERVE_S >= 0 and srv.Config.inspect_timeout_s + srv.Config.scan_timeout_s + 2 <= worker.DOCUMENT_BUDGET_S and worker.RUN_BUDGET_S < 600 and worker.PER_DOCUMENT_RESERVE_S < 300
       and worker.RUN_BUDGET_S - worker.PER_DOCUMENT_RESERVE_S >= srv.Config.start_timeout_s + srv.Config.startup_update_timeout_s)
+# hosted qualification endpoint
+mock.reset(); n_inspected = len([e for e in seen if e['event'] == 'inspected']); st, q = worker.qualify(eng, be); c = q['checks']; qtext = json.dumps(q)
+refusals = [x for x in mock.calls if x['action'] == 'poll'][3:]
+check('W16 [real ClamAV, real qpdf, MOCK BACKEND] qualification run: reports the identity claims (never the token), three accepted polls with timings, sends a token for another audience, an altered token and no token, cold-start and signature figures, both checks on four synthetic inputs, and memory; nothing is leased',
+      st == 200 and c['identity']['audience_is_backend'] and c['backend_accepts_identity']['statuses'] == [200, 200, 200] and len(mock.calls) == 6 and [bool(x['auth']) for x in mock.calls] == [True] * 5 + [False]
+      and len({x['auth'] for x in mock.calls[:3]}) == 1 and mock.calls[3]['auth'] != mock.calls[0]['auth'] and c['engine']['ok'] and (c['synthetic_clean_pdf']['pdf'], c['synthetic_clean_pdf']['scan']) == ('passed', 'clean')
+      and c['synthetic_pdf_with_active_content']['pdf'] == 'rejected' and c['antivirus_test_string']['scan'] == 'infected' and c['antivirus_test_string_in_pdf']['scan'] == 'infected' and c['resources']['service_peak_mb'] > 5
+      and not [t for t in mock.tokens if t in qtext] and 'lease' not in [x['action'] for x in mock.calls] and len(qtext) < 16000, qtext[:1500])
 eng.stop()
+svc = start(mock); s1, _, _ = call(svc, 'POST', '/v1/qualify'); stop(svc); svc = start(mock, {'SCANNER_QUALIFY': '1'}); mock.reset(); s2, b2, _ = call(svc, 'POST', '/v1/qualify'); s3, _, _ = call(svc, 'GET', '/v1/qualify'); stop(svc)
+check('W17 [real service] the qualification endpoint does not exist (404) unless the service was deployed with SCANNER_QUALIFY=1; with it, POST /v1/qualify answers the complete report (the mock backend accepts every token, so the three refusal checks cannot pass here: hosted only)',
+      s1 == 404 and s3 == 404 and s2 == 200 and b2.get('checks', {}).get('engine', {}).get('ok') is True and b2['checks']['synthetic_clean_pdf']['ok'] and b2['checks']['antivirus_test_string']['ok'], f'{s1} {s2} {s3} {json.dumps(b2)[:600]}')
 
 failed = [r for r in results if not r['ok']]
 json.dump({'results': results}, open(os.path.join(out, 'pull-results.json'), 'w'), indent=1)

@@ -56,6 +56,7 @@ export async function readTicket(secret: string, ticket: unknown): Promise<Lease
   const m = typeof ticket === 'string' && ticket.length <= 1024 ? /^v1\.([A-Za-z0-9_-]{1,800})\.([A-Za-z0-9_-]{43})$/.exec(ticket) : null;
   if (!m) return null;
   try {
+    if (b64url(fromB64url(m[2]!)) !== m[2] || b64url(fromB64url(m[1]!)) !== m[1]) return null;   // one spelling per ticket
     if (!(await crypto.subtle.verify('HMAC', await ticketKey(secret), fromB64url(m[2]!), enc.encode(`v1.${m[1]}`)))) return null;
     const a = JSON.parse(new TextDecoder().decode(fromB64url(m[1]!))) as unknown[];
     if (!Array.isArray(a) || a.length !== 6) return null;
@@ -75,9 +76,13 @@ const candidates = (d: PullDeps) => d.db.select<QueueDoc>(T, `select=${COLS}&sca
   + `&scan_next_attempt_at=lte.${iso(d.nowMs())}&or=(scan_locked_until.is.null,scan_locked_until.lt.${iso(d.nowMs())})&order=scan_next_attempt_at.asc&limit=${CANDIDATES}`);
 /** The atomic lease: one row update that succeeds only while no unexpired lease exists. Two callers at once: the second
  *  re-reads the row after the first and changes nothing. Also sets the back-off for the next attempt. */
-async function take(d: PullDeps, doc: Pick<QueueDoc, 'id' | 'scan_attempts'>, ms: number): Promise<string | null> {
+async function take(d: PullDeps, doc: Pick<QueueDoc, 'id' | 'scan_attempts' | 'scan_locked_until'>, ms: number, expired = false): Promise<string | null> {
   const now = d.nowMs(), until = iso(now + ms);
-  const n = await d.db.update(T, `id=eq.${doc.id}&released_at=is.null&deleted_at=is.null&or=(scan_locked_until.is.null,scan_locked_until.lt.${iso(now)})`,
+  // The row must still be what the queue showed: not released, not removed, still awaiting a verdict, and either
+  // unleased or (expired = true) holding exactly the ended lease that was seen. A document whose state changed since
+  // the queue was read, or whose ended lease another request already dealt with, is not taken.
+  const lock = expired ? `scan_locked_until=eq.${encodeURIComponent(doc.scan_locked_until ?? '')}&scan_locked_until=lt.${iso(now)}` : `or=(scan_locked_until.is.null,scan_locked_until.lt.${iso(now)})`;
+  const n = await d.db.update(T, `id=eq.${doc.id}&released_at=is.null&deleted_at=is.null&scan_status=in.(pending,clean)&inspection_status=neq.rejected&${lock}`,
     { scan_locked_until: until, scan_next_attempt_at: iso(now + Math.min(240, 15 * 2 ** doc.scan_attempts) * 60_000) });
   return n === 1 ? until : null;
 }
@@ -107,6 +112,9 @@ export async function poll(d: PullDeps): Promise<Answer> {
 export async function leaseDocument(d: PullDeps, id: Identity, doc: QueueDoc): Promise<LeasedDocument | null> {
   const lease = await take(d, doc, LEASE_MS); if (!lease) return null;
   try {
+    // Reconciliation: an unreleased document has no business in the staff bucket. A copy left there by a release that was
+    // interrupted before the database recorded it is removed before the document is inspected again.
+    await d.store.remove(d.releasedBucket, [doc.storage_path]);
     const l: Lease = { document_id: doc.id, request_id: d.uuid(), sha256: doc.sha256, size_bytes: doc.size_bytes, lease_expires_at: lease, subject: id.sub };
     const download_url = await d.store.signDownload(d.quarantineBucket, doc.storage_path, DOWNLOAD_URL_SECONDS);
     d.log('lease_granted', { document: doc.id, request: l.request_id });
@@ -120,8 +128,9 @@ export async function leaseNext(d: PullDeps, id: Identity): Promise<Answer> {
     if (doc.scan_locked_until !== null) {
       // An earlier lease ended without a result (worker interrupted, result never arrived). One attempt is counted, so a
       // document that keeps interrupting its worker stops after the bounded number of attempts; it waits for its back-off.
-      const lock = await take(d, doc, RESULT_LOCK_MS); if (!lock) continue;
-      try { await recordChecks(d.db, doc.id, doc.sha256, FAILED); d.log('lease_abandoned', { document: doc.id }); } finally { await unlock(d, doc.id, lock); }
+      // Counted once: only the request that replaces exactly this ended lease counts it.
+      const lock = await take(d, doc, RESULT_LOCK_MS, true); if (!lock) continue;
+      try { await recordChecks(d.db, doc.id, doc.sha256, FAILED); await d.store.remove(d.releasedBucket, [doc.storage_path]); d.log('lease_abandoned', { document: doc.id }); } finally { await unlock(d, doc.id, lock); }
       continue;
     }
     const leased = await leaseDocument(d, id, doc);
@@ -166,13 +175,18 @@ async function apply(d: PullDeps, doc: QueueDoc, t: Lease, failed: boolean, resp
 }
 
 // ---- Endpoint --------------------------------------------------------------------------------------------------------
-export interface ScannerRequest { method: string; authorization: string | null; body(): Promise<unknown> }   // body(): bounded read, called only after the caller is verified
+export const IDENTITY_HEADER = 'x-careers-scanner-identity';   // not "Authorization": the hosting gateway inspects that header, and this token is not the gateway's
+export interface ScannerRequest { method: string; identity: string | null; body(): Promise<unknown> }   // body(): bounded read, called only after the caller is verified
+let lastRefusalLogged = -Infinity;
 export async function handleScanner(req: ScannerRequest, d: PullDeps & { verify(token: unknown): Promise<Identity> }): Promise<Answer> {
   const hidden: Answer = { status: 404, body: { ok: false } };   // indistinguishable from a missing function
-  const m = req.method === 'POST' && req.authorization ? /^Bearer ([A-Za-z0-9_.-]{1,4096})$/.exec(req.authorization) : null;
-  if (!m) return hidden;
+  if (req.method !== 'POST' || !req.identity || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(req.identity) || req.identity.length > 4096) return hidden;
   let id: Identity;
-  try { id = await d.verify(m[1]); } catch (e) { d.log('scanner_identity_refused', { code: (e as { code?: string }).code ?? 'error' }); return hidden; }
+  try { id = await d.verify(req.identity); } catch (e) {
+    // At most one log line a minute, whatever arrives: refused callers cannot fill the log.
+    if (d.nowMs() - lastRefusalLogged >= 60_000) { lastRefusalLogged = d.nowMs(); d.log('scanner_identity_refused', { code: (e as { code?: string }).code ?? 'error' }); }
+    return hidden;
+  }
   let body: unknown; try { body = await req.body(); } catch { return { status: 400, body: { ok: false, code: 'malformed' } }; }
   if (!body || typeof body !== 'object' || Array.isArray(body)) return { status: 400, body: { ok: false, code: 'malformed' } };
   const b = body as Record<string, unknown>;

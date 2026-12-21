@@ -103,12 +103,14 @@ inspection and releases nothing on any difference.
 
 Architecture, limits, cost model and the deployment runbook: `docs/careers/scanner-revision-3.md` (in the package:
 `REVISION-3.md`). In short: Cloud Scheduler calls `POST /v1/run` (Cloud Run admits only the scheduler's identity); the
-worker asks the Supabase function `careers-scanner` for work, signing in with a Google-signed identity token that the
+worker asks the Supabase function `careers-scanner` for work, presenting (in the header `X-Careers-Scanner-Identity`) a Google-signed identity token that the
 platform's metadata server issues for the service account the container runs as (`app/identity.py`). **No service
 account key, no Workload Identity Federation, no stored signing key and no Supabase credential exists in this service.**
 The engine is started only when a document is waiting (`app/worker.py`). The endpoints `/v1/inspect` and `/readyz`
 described above answer 404 unless `SCANNER_DIRECT_API=1`, which only the local tests set; the readiness rules are the
 same and are applied before every lease.
+
+Deployment scripts: `deploy/careers-scanner/`. Hosted qualification: `POST /v1/qualify` exists only while `SCANNER_QUALIFY=1` (synthetic input, no lease).
 
 Settings: `SCANNER_BACKEND_URL` (required; only `https://<project>.supabase.co/functions/v1/careers-scanner` is
 accepted; also the token audience). Test-only, never in production: `SCANNER_DIRECT_API`, `SCANNER_TEST_LOCAL_BACKEND`,

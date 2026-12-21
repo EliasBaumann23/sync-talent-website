@@ -1,6 +1,6 @@
 # Staged Edge Functions
 
-**Stage 4.2B revision 3 (21 Dec 2026): differs from the deployed version 1.** Not deployed. Caller address from `cf-connecting-ip` only (`address.ts`); the inspection queue is pulled by the private worker through the new function `careers-scanner` (`google-identity.ts`, `pull.ts`), which verifies the worker's Google-signed identity token and binds every result to a lease ticket; no service account key exists (`google.ts` removed). Details: `docs/careers/scanner-revision-3.md`.
+**Stage 4.2B revision 3 (21 Dec 2026): differs from the deployed version 1.** Not deployed. Caller address from `cf-connecting-ip` only (`address.ts`); the inspection queue is pulled by the private worker through the new function `careers-scanner` (`google-identity.ts`, `pull.ts`), which verifies the worker's Google-signed identity token (header `X-Careers-Scanner-Identity`) and binds every result to a lease ticket; no service account key exists (`google.ts` removed). Details: `docs/careers/scanner-revision-3.md`.
 
 Source for the candidate-application backend (Stage 4.1). It lives outside `supabase/functions/` on purpose, so that
 nothing can deploy it by accident. Deployment needs Elias's explicit authorization (Stage 4.2) and then consists of:

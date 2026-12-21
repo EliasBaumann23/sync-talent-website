@@ -4,7 +4,7 @@ import { createClient } from 'npm:@supabase/supabase-js@2.119.0';
 import { defaults } from '../_shared/careers/config.ts';
 import { googleVerifier } from '../_shared/careers/google-identity.ts';
 import { restDb } from '../_shared/careers/ports.ts';
-import { handleScanner, type LeaseStore } from '../_shared/careers/pull.ts';
+import { IDENTITY_HEADER, handleScanner, type LeaseStore } from '../_shared/careers/pull.ts';
 import { MAX_RESPONSE_BYTES, STORE_TIMEOUT_MS, readBoundedJson } from '../_shared/careers/scanner.ts';
 
 const env = (k: string) => Deno.env.get(k) ?? '';
@@ -33,7 +33,7 @@ Deno.serve(async (req) => {
   const startedMs = Date.now();
   const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
   if (!verify) { await req.body?.cancel(); return json(404, { ok: false }); }
-  const r = await handleScanner({ method: req.method, authorization: req.headers.get('authorization'), body: () => readBoundedJson(req, MAX_RESPONSE_BYTES) }, { ...base, verify, startedMs });
+  const r = await handleScanner({ method: req.method, identity: req.headers.get(IDENTITY_HEADER), body: () => readBoundedJson(req, MAX_RESPONSE_BYTES) }, { ...base, verify, startedMs });
   if (!req.bodyUsed) await req.body?.cancel();
   return json(r.status, r.body);
 });
