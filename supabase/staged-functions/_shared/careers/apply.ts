@@ -2,6 +2,7 @@
 // Nothing the browser sends is trusted: no path, status, reference, timestamp, identity link or security result.
 import type { Config, LimitName } from './config.ts';
 import { hmacHex, sha256Hex, type BotResult, type Db, type Log, type Store } from './ports.ts';
+import { enqueueForReference } from './email.ts';
 import { basicPdfCheck, sanitizeFilename, validateFields } from './validation.ts';
 
 export interface Deps { db: Db; store: Store; verifyBot(token: unknown, ip: string | null): Promise<BotResult>; cfg: Config; log: Log; randomToken(): string; today(): string }
@@ -65,7 +66,8 @@ async function context(p: Record<string, unknown>, d: Deps, origin: string): Pro
   if (!jobs.length) return { status: 200, body: { ok: true, accepting: false, reason: 'closed' } };
   const notice = await currentNotice(d, language);
   if (!notice) return { status: 200, body: { ok: true, accepting: false, reason: 'notice_unavailable' } };
-  return { status: 200, body: { ok: true, accepting: true, notice, max_bytes: d.cfg.maxBytes } };
+  if (!d.cfg.turnstileSiteKey) return { status: 200, body: { ok: true, accepting: false, reason: 'disabled' } };   // the form could not pass the bot check
+  return { status: 200, body: { ok: true, accepting: true, notice, max_bytes: d.cfg.maxBytes, turnstile_site_key: d.cfg.turnstileSiteKey } };
 }
 
 async function start(p: Record<string, unknown>, d: Deps, origin: string, ip: string | null): Promise<ApplyResponse> {
@@ -121,6 +123,10 @@ async function finalize(p: Record<string, unknown>, d: Deps, origin: string): Pr
   // One database call writes everything or nothing; repeating it for a finished attempt returns the first result.
   const r = await d.db.rpc<{ ok: boolean; code?: Code; reference?: string; replayed?: boolean }>('careers_submit_application',
     { p_attempt: attempt, p_token_sha256: tokenHash, p_payload: payload, p_file: file });
-  if (r.ok && r.reference) return { status: 200, body: { ok: true, reference: r.reference } };   // says "received", never "safe" or "released"
+  if (r.ok && r.reference) {
+    // The two emails are queued here on a best-effort basis; the email run queues them itself if this fails.
+    try { await enqueueForReference(d.db, r.reference); } catch { d.log('email_enqueue_failed'); }
+    return { status: 200, body: { ok: true, reference: r.reference } };   // says "received", never "safe" or "released"
+  }
   return fail(r.code && r.code in STATUS ? r.code : 'temporary');
 }

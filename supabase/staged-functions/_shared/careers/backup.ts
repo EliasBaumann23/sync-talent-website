@@ -31,12 +31,12 @@ async function key(secret: string): Promise<CryptoKey> {
 /** AES-256-GCM with a fresh nonce; the label (document id or inventory name) is authenticated, so a copy cannot be passed off as another document's. */
 export async function seal(secret: string, label: string, bytes: Uint8Array): Promise<Uint8Array> {
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const body = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: new TextEncoder().encode(label) }, await key(secret), bytes as BufferSource));
+  const body = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: iv as BufferSource, additionalData: new TextEncoder().encode(label) as BufferSource }, await key(secret), bytes as BufferSource));
   const out = new Uint8Array(16 + body.length); out.set(MAGIC, 0); out.set(iv, 4); out.set(body, 16); return out;
 }
 export async function unseal(secret: string, label: string, sealed: Uint8Array): Promise<Uint8Array | null> {
   if (sealed.length < 33 || !MAGIC.every((b, i) => sealed[i] === b)) return null;
-  try { return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: sealed.subarray(4, 16), additionalData: new TextEncoder().encode(label) }, await key(secret), sealed.subarray(16) as BufferSource)); }
+  try { return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: sealed.slice(4, 16) as BufferSource, additionalData: new TextEncoder().encode(label) as BufferSource }, await key(secret), sealed.subarray(16) as BufferSource)); }
   catch { return null; }
 }
 export const backupCopies = (b: BackupStore | null) => (b ? { remove: (documentId: string) => b.remove(copyKey(documentId)) } : null);

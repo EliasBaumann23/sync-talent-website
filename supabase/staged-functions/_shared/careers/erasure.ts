@@ -9,7 +9,7 @@ import type { Db, FileStore, Log } from './ports.ts';
 
 export type EraseReason = 'retention' | 'data_request' | 'consent_withdrawal' | 'manual';
 export interface BackupCopies { remove(documentId: string): Promise<void> }
-export interface EraseDeps { db: Db; store: FileStore; quarantineBucket: string; releasedBucket: string; backup: BackupCopies | null; log: Log; nowMs(): number }
+export interface EraseDeps { db: Db; store: FileStore; quarantineBucket: string; releasedBucket: string; copies: BackupCopies | null; log: Log; nowMs(): number }
 export type CandidateOutcome = 'anonymized' | 'already' | 'kept' | 'held' | 'none';
 export type EraseResult =
   | { ok: true; application: 'anonymized' | 'already'; candidate: CandidateOutcome; documents: number; backup_pending: number }
@@ -38,8 +38,8 @@ export async function eraseApplication(d: EraseDeps, applicationId: string, reas
   for (const doc of docs) {
     if (!doc.backed_up_at || doc.backup_removed_at) continue;
     try {
-      if (!d.backup) throw new Error('no backup store');
-      await d.backup.remove(doc.id);
+      if (!d.copies) throw new Error('no backup store');
+      await d.copies.remove(doc.id);
       await d.db.update('careers_application_documents', `id=eq.${doc.id}&backup_removed_at=is.null`, { backup_removed_at: iso(d.nowMs()) });
     } catch { backupPending += 1; }
   }

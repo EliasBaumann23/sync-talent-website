@@ -27,5 +27,6 @@ export interface Config {
   quarantineBucket: string;
   releasedBucket: string;
   maxBytes: number;
+  turnstileSiteKey?: string;   // public value, handed to the form with the context; without it no form is offered
 }
 export const defaults = { attemptMinutes: 15, maxOpenPerJob: 25, maxOpenTotal: 100, quarantineBucket: 'careers-cv-quarantine', releasedBucket: 'careers-cv', maxBytes: 10_485_760 };

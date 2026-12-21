@@ -5,6 +5,7 @@
 //   poll   -> is there work? (also queues failed scans again and completes interrupted releases; no engine needed)
 //   lease  -> one document: identifiers, checksum, size, download link, ticket
 //   result -> the two results for that lease; recorded and, if the database agrees, released HERE
+//   maintain -> at the end of a run: the backend performs whatever scheduled maintenance is due (no parameter, no document)
 //
 // A valid Google identity alone records nothing: every result needs the ticket of a lease that is still the current
 // one on the document row. A ticket binds document, request, checksum, size, lease expiry and the worker's identity
@@ -178,7 +179,7 @@ async function apply(d: PullDeps, doc: QueueDoc, t: Lease, failed: boolean, resp
 export const IDENTITY_HEADER = 'x-careers-scanner-identity';   // not "Authorization": the hosting gateway inspects that header, and this token is not the gateway's
 export interface ScannerRequest { method: string; identity: string | null; body(): Promise<unknown> }   // body(): bounded read, called only after the caller is verified
 let lastRefusalLogged = -Infinity;
-export async function handleScanner(req: ScannerRequest, d: PullDeps & { verify(token: unknown): Promise<Identity> }): Promise<Answer> {
+export async function handleScanner(req: ScannerRequest, d: PullDeps & { verify(token: unknown): Promise<Identity>; maintain?: () => Promise<Record<string, unknown>> }): Promise<Answer> {
   const hidden: Answer = { status: 404, body: { ok: false } };   // indistinguishable from a missing function
   if (req.method !== 'POST' || !req.identity || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(req.identity) || req.identity.length > 4096) return hidden;
   let id: Identity;
@@ -194,6 +195,8 @@ export async function handleScanner(req: ScannerRequest, d: PullDeps & { verify(
     if (b['action'] === 'poll') return await poll(d);
     if (b['action'] === 'lease') return await leaseNext(d, id);
     if (b['action'] === 'result') return await submitResult(d, id, b);
+    // No parameter is read: the backend alone decides which scheduled processes are due (maintenance.ts).
+    if (b['action'] === 'maintain' && d.maintain) return { status: 200, body: { ok: true, tasks: await d.maintain() } };
   } catch { d.log('scanner_endpoint_error', { action: String(b['action']).slice(0, 10) }); return { status: 500, body: { ok: false, code: 'temporary' } }; }
   return { status: 400, body: { ok: false, code: 'malformed' } };
 }

@@ -1,4 +1,4 @@
-// STAGED (Stage 4.2B revision, NOT the deployed version 1). Public endpoint for candidate applications (no candidate accounts).
+// STAGED (Package 5, NOT the deployed version). Public endpoint for candidate applications (no candidate accounts).
 import { limitIdentity, trustedCallerAddress } from '../_shared/careers/address.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2.119.0';
 import { handleApply, MAX_BODY, type Deps } from '../_shared/careers/apply.ts';
@@ -11,7 +11,8 @@ const list = (k: string) => env(k).split(',').map((s) => s.trim().toLowerCase())
 const url = env('SUPABASE_URL'), key = env('SUPABASE_SERVICE_ROLE_KEY');
 let limits = defaultLimits;
 try { if (env('CAREERS_LIMITS')) limits = { ...defaultLimits, ...JSON.parse(env('CAREERS_LIMITS')) }; } catch { /* keep the defaults */ }
-const cfg: Config = { ...defaults, allowedOrigins: list('CAREERS_ALLOWED_ORIGINS'), limits, limitKey: env('CAREERS_LIMIT_KEY') };
+const cfg: Config = { ...defaults, allowedOrigins: list('CAREERS_ALLOWED_ORIGINS'), limits, limitKey: env('CAREERS_LIMIT_KEY'),
+  turnstileSiteKey: /^[0-9A-Za-z_-]{10,100}$/.test(env('CAREERS_TURNSTILE_SITE_KEY')) ? env('CAREERS_TURNSTILE_SITE_KEY') : '' };
 const storage = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } }).storage;
 const store: Store = {
   async signUpload(bucket, path) { const { data, error } = await storage.from(bucket).createSignedUploadUrl(path); if (error || !data) throw new Error('sign'); return { url: data.signedUrl, token: data.token }; },
