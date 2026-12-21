@@ -33,3 +33,14 @@ The Scheduler job stays paused throughout; resuming it is the later activation d
   APIs stay enabled (no charge by themselves). Neither level is a guarantee of zero cost while the project exists.
 - Any one of pausing the job, removing the invoker binding or removing the Supabase settings stops all processing; CVs
   then stay in quarantine.
+
+## Known exception to the trigger-only invocation model (recorded 21 Dec 2026)
+The only identity GRANTED the invoker role on the Cloud Run service is `careers-scanner-trigger`. Accounts holding the
+project Owner (or Editor) role can also invoke the private service directly, because that role includes the invoke
+permission; hosted qualification observed HTTP 200 for the Owner account. No IAM binding is changed for this. It gives
+no access to candidate data: Supabase accepts only the runtime identity and answered the Owner's Google token with 404.
+Keep Owner membership minimal. `gcp-qualify.sh` (revision 3.3) reports this as KNOWN EXCEPTION, not as a failure.
+
+`gcp-qualify.sh` 3.3: on-demand runs need an ENABLED job, so it uses two temporary jobs (created enabled, schedule about
+six months away, no retries, deleted on every exit path) and never resumes or runs the production job. It prints
+QUALIFIED only when all 18 mandatory checks were reached and passed; anything not reached is listed as NOT RUN.
