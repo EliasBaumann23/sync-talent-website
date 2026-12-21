@@ -6,7 +6,10 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; REPO="$HERE/../../.."; D=/tmp/careers-sql; SECRET='local-test-secret-not-used-anywhere-else-0123456789'
 # Migration C is installed (in supabase/migrations) since 18 Dec 2026. Migration D is a proposal: it is applied from
 # docs/careers until it is installed too.
-if grep -lq 'Migration D' "$REPO"/supabase/migrations/*.sql; then bash "$HERE/../bootstrap_local_db.sh" >/dev/null 2>&1; else bash "$HERE/../bootstrap_local_db.sh" "$REPO/docs/careers/proposed-applications-migration-d.sql" >/dev/null 2>&1; fi
+# Migrations D and E are applied from their proposal files until they are part of the installed migrations.
+EXTRA=(); grep -lq 'Migration D' "$REPO"/supabase/migrations/*.sql || EXTRA+=("$REPO/docs/careers/proposed-applications-migration-d.sql")
+grep -lq 'careers_guard_acceptance_job' "$REPO"/supabase/migrations/*.sql || EXTRA+=("$REPO/docs/careers/proposed-applications-migration-e.sql")
+bash "$HERE/../bootstrap_local_db.sh" "${EXTRA[@]}" >/dev/null 2>&1
 psql -h $D -p 5499 -U postgres -q -f "$HERE/seed.sql" >/dev/null
 pkill -f 'postgrest /tmp/careers-sql' 2>/dev/null || true
 cat > $D/postgrest.conf <<C

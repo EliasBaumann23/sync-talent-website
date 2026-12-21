@@ -4,6 +4,7 @@ import { createClient } from 'npm:@supabase/supabase-js@2.119.0';
 import { handleApply, MAX_BODY, type Deps } from '../_shared/careers/apply.ts';
 import { defaultLimits, defaults, type Config } from '../_shared/careers/config.ts';
 import { restDb, type Store } from '../_shared/careers/ports.ts';
+import { staffOfSession } from '../_shared/careers/session.ts';
 import { verifyTurnstile } from '../_shared/careers/turnstile.ts';
 
 const env = (k: string) => Deno.env.get(k) ?? '';
@@ -20,8 +21,11 @@ const store: Store = {
   async put(bucket, path, bytes) { const { error } = await storage.from(bucket).upload(path, bytes, { contentType: 'application/pdf', upsert: false }); if (error) throw new Error('put'); },
   async remove(bucket, paths) { const { error } = await storage.from(bucket).remove(paths); if (error) throw new Error('remove'); },
 };
+const db = restDb(`${url}/rest/v1`, key);
 const deps: Deps = {
-  db: restDb(`${url}/rest/v1`, key), store, cfg,
+  db, store, cfg,
+  // Acceptance-test vacancies only: the sign-in service and the staff register decide, on every request.
+  verifyAdminSession: async (session) => (await staffOfSession(url.replace(/\/+$/, ''), env('SUPABASE_ANON_KEY'), db, session))?.role === 'admin',
   verifyBot: (token, ip) => verifyTurnstile(token, ip, { secret: env('CAREERS_TURNSTILE_SECRET') || undefined, hostnames: list('CAREERS_ALLOWED_HOSTNAMES'), action: 'careers_apply' }),
   log: (event, fields) => console.log(JSON.stringify({ event, ...fields })),   // identifiers and codes only
   randomToken: () => Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, '0')).join(''),

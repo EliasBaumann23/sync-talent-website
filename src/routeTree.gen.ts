@@ -47,6 +47,7 @@ import { Route as AuthenticatedAdminIndexRouteImport } from './routes/_authentic
 import { Route as AuthenticatedAdminClientsRouteImport } from './routes/_authenticated/admin.clients'
 import { Route as AuthenticatedAdminSettingsRouteImport } from './routes/_authenticated/admin.settings'
 import { Route as CareersSlugApplyRouteImport } from './routes/careers.$slug_.apply'
+import { Route as AuthenticatedAdminAcceptanceSlugRouteImport } from './routes/_authenticated/admin.acceptance.$slug'
 import { Route as AuthenticatedAdminApplicationsIndexRouteImport } from './routes/_authenticated/admin.applications.index'
 import { Route as AuthenticatedAdminApplicationsIdRouteImport } from './routes/_authenticated/admin.applications.$id'
 import { Route as AuthenticatedAdminJobsIndexRouteImport } from './routes/_authenticated/admin.jobs.index'
@@ -255,6 +256,12 @@ const CareersSlugApplyRoute = CareersSlugApplyRouteImport.update({
   path: '/careers/$slug/apply',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AuthenticatedAdminAcceptanceSlugRoute =
+  AuthenticatedAdminAcceptanceSlugRouteImport.update({
+    id: '/acceptance/$slug',
+    path: '/acceptance/$slug',
+    getParentRoute: () => AuthenticatedAdminRoute,
+  } as any)
 const AuthenticatedAdminApplicationsIndexRoute =
   AuthenticatedAdminApplicationsIndexRouteImport.update({
     id: '/applications/',
@@ -324,6 +331,7 @@ export interface FileRoutesByFullPath {
   '/admin/settings': typeof AuthenticatedAdminSettingsRoute
   '/careers/$slug/apply': typeof CareersSlugApplyRoute
   '/admin/': typeof AuthenticatedAdminIndexRoute
+  '/admin/acceptance/$slug': typeof AuthenticatedAdminAcceptanceSlugRoute
   '/admin/applications/$id': typeof AuthenticatedAdminApplicationsIdRoute
   '/admin/jobs/new': typeof AuthenticatedAdminJobsNewRoute
   '/admin/applications/': typeof AuthenticatedAdminApplicationsIndexRoute
@@ -366,6 +374,7 @@ export interface FileRoutesByTo {
   '/admin/settings': typeof AuthenticatedAdminSettingsRoute
   '/careers/$slug/apply': typeof CareersSlugApplyRoute
   '/admin': typeof AuthenticatedAdminIndexRoute
+  '/admin/acceptance/$slug': typeof AuthenticatedAdminAcceptanceSlugRoute
   '/admin/applications/$id': typeof AuthenticatedAdminApplicationsIdRoute
   '/admin/jobs/new': typeof AuthenticatedAdminJobsNewRoute
   '/admin/applications': typeof AuthenticatedAdminApplicationsIndexRoute
@@ -412,6 +421,7 @@ export interface FileRoutesById {
   '/_authenticated/admin/settings': typeof AuthenticatedAdminSettingsRoute
   '/careers/$slug_/apply': typeof CareersSlugApplyRoute
   '/_authenticated/admin/': typeof AuthenticatedAdminIndexRoute
+  '/_authenticated/admin/acceptance/$slug': typeof AuthenticatedAdminAcceptanceSlugRoute
   '/_authenticated/admin/applications/$id': typeof AuthenticatedAdminApplicationsIdRoute
   '/_authenticated/admin/jobs/new': typeof AuthenticatedAdminJobsNewRoute
   '/_authenticated/admin/applications/': typeof AuthenticatedAdminApplicationsIndexRoute
@@ -458,6 +468,7 @@ export interface FileRouteTypes {
     | '/admin/settings'
     | '/careers/$slug/apply'
     | '/admin/'
+    | '/admin/acceptance/$slug'
     | '/admin/applications/$id'
     | '/admin/jobs/new'
     | '/admin/applications/'
@@ -500,6 +511,7 @@ export interface FileRouteTypes {
     | '/admin/settings'
     | '/careers/$slug/apply'
     | '/admin'
+    | '/admin/acceptance/$slug'
     | '/admin/applications/$id'
     | '/admin/jobs/new'
     | '/admin/applications'
@@ -545,6 +557,7 @@ export interface FileRouteTypes {
     | '/_authenticated/admin/settings'
     | '/careers/$slug_/apply'
     | '/_authenticated/admin/'
+    | '/_authenticated/admin/acceptance/$slug'
     | '/_authenticated/admin/applications/$id'
     | '/_authenticated/admin/jobs/new'
     | '/_authenticated/admin/applications/'
@@ -855,6 +868,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof CareersSlugApplyRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/_authenticated/admin/acceptance/$slug': {
+      id: '/_authenticated/admin/acceptance/$slug'
+      path: '/acceptance/$slug'
+      fullPath: '/admin/acceptance/$slug'
+      preLoaderRoute: typeof AuthenticatedAdminAcceptanceSlugRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
     '/_authenticated/admin/applications/': {
       id: '/_authenticated/admin/applications/'
       path: '/applications'
@@ -897,6 +917,7 @@ interface AuthenticatedAdminRouteChildren {
   AuthenticatedAdminClientsRoute: typeof AuthenticatedAdminClientsRoute
   AuthenticatedAdminSettingsRoute: typeof AuthenticatedAdminSettingsRoute
   AuthenticatedAdminIndexRoute: typeof AuthenticatedAdminIndexRoute
+  AuthenticatedAdminAcceptanceSlugRoute: typeof AuthenticatedAdminAcceptanceSlugRoute
   AuthenticatedAdminApplicationsIdRoute: typeof AuthenticatedAdminApplicationsIdRoute
   AuthenticatedAdminJobsNewRoute: typeof AuthenticatedAdminJobsNewRoute
   AuthenticatedAdminApplicationsIndexRoute: typeof AuthenticatedAdminApplicationsIndexRoute
@@ -908,6 +929,7 @@ const AuthenticatedAdminRouteChildren: AuthenticatedAdminRouteChildren = {
   AuthenticatedAdminClientsRoute: AuthenticatedAdminClientsRoute,
   AuthenticatedAdminSettingsRoute: AuthenticatedAdminSettingsRoute,
   AuthenticatedAdminIndexRoute: AuthenticatedAdminIndexRoute,
+  AuthenticatedAdminAcceptanceSlugRoute: AuthenticatedAdminAcceptanceSlugRoute,
   AuthenticatedAdminApplicationsIdRoute: AuthenticatedAdminApplicationsIdRoute,
   AuthenticatedAdminJobsNewRoute: AuthenticatedAdminJobsNewRoute,
   AuthenticatedAdminApplicationsIndexRoute:

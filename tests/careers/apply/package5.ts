@@ -3,7 +3,7 @@
 // FICTIONAL data only. Run by run.sh after integration.ts, against the same local database.
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { handleApply, type Deps } from '../../../supabase/staged-functions/_shared/careers/apply.ts';
-import { backupCopies, backupDue, copyKey, restoreDocument, seal, unseal, verifyBackups, type BackupStore } from '../../../supabase/staged-functions/_shared/careers/backup.ts';
+import { backupCopies, backupDue, copyKey, exportName, exportProblems, ledgerProblems, openExport, restoreDocument, scrubExport, seal, unseal, verifyBackups, type BackupStore, type LedgerEntry } from '../../../supabase/staged-functions/_shared/careers/backup.ts';
 import { defaultLimits, defaults, type Config } from '../../../supabase/staged-functions/_shared/careers/config.ts';
 import { renderEmail, retryDelayMs, sendDueEmails, type EmailConfig, type Message, type SendResult } from '../../../supabase/staged-functions/_shared/careers/email.ts';
 import { eraseApplication } from '../../../supabase/staged-functions/_shared/careers/erasure.ts';
@@ -316,6 +316,91 @@ await check('E10 form context: the site key comes from the server; without one n
   const c = await call({ action: 'context', slug: 'fictional-p5', language: 'en' }); eq([c.body['accepting'], c.body['turnstile_site_key']], [true, 'local-site-key-000'], 'configured');
   const none = await handleApply({ method: 'POST', contentType: 'application/json', body: JSON.stringify({ action: 'context', slug: 'fictional-p5', language: 'en' }), ip: '203.0.113.9' }, { ...applyDeps, cfg: { ...cfg, turnstileSiteKey: '' } });
   eq([none.body['accepting'], none.body['reason']], [false, 'disabled'], 'not configured');
+});
+
+await check('E11 acceptance-test vacancy: never public; closed for everyone except a signed-in Admin, on every step; the fictional notice is never valid for a real vacancy', async () => {
+  newJob('acceptance-test-p5');
+  eq(sql(`select status||'|'||(select count(*) from public.careers_public_positions where slug like 'acceptance-test-%')||'|'||(select jsonb_array_length(public.careers_public_jobs('acceptance-test-p5',0,10)))||'|'||(select count(*) from jsonb_array_elements(public.careers_public_jobs(null,0,100)) e where e->>'slug' like 'acceptance-test-%') from public.careers_jobs where slug='acceptance-test-p5'`), 'active|0|0|0', 'not public');
+  const admin: Deps = { ...applyDeps, verifyAdminSession: async (s) => s === S_ADMIN };
+  const go = (body: Record<string, unknown>, d: Deps = admin) => handleApply({ method: 'POST', contentType: 'application/json', body: JSON.stringify(body), ip: `203.0.113.${(ipSeq++ % 250) + 1}` }, d);
+  const ctx = { action: 'context', slug: 'acceptance-test-p5', language: 'en' }, start = { action: 'start', slug: 'acceptance-test-p5', turnstile_token: 'ok' };
+  const closed = (r: { body: Record<string, unknown> }) => `${r.body['accepting'] ?? r.body['ok']}|${r.body['reason'] ?? r.body['code']}`;
+  // context: visitor, Editor session, forged value, endpoint without the check, check unavailable -> the answer of a vacancy that does not exist
+  const unknown = closed(await go({ ...ctx, slug: 'no-such-vacancy' }));
+  eq([closed(await go(ctx)), closed(await go({ ...ctx, acceptance_session: S_EDITOR })), closed(await go({ ...ctx, acceptance_session: 'x' })), closed(await go({ ...ctx, acceptance_session: S_ADMIN }, applyDeps)),
+    closed(await go({ ...ctx, acceptance_session: S_ADMIN }, { ...applyDeps, verifyAdminSession: async () => { throw new Error('down'); } }))], Array(5).fill(unknown), 'context refusals');
+  eq(unknown, 'false|closed', 'unknown vacancy');
+  eq((await go({ ...ctx, acceptance_session: S_ADMIN })).body['accepting'], true, 'Admin context');
+  // start: no upload address without the Admin session, and the bot check still applies with it
+  const before = sql(`select count(*) from public.careers_upload_intents`);
+  eq([closed(await go(start)), closed(await go({ ...start, acceptance_session: S_EDITOR })), closed(await go({ ...start, acceptance_session: S_OUT }))], Array(3).fill('false|closed'), 'start refusals');
+  eq(closed(await go({ ...start, acceptance_session: S_ADMIN }, { ...admin, verifyBot: async () => ({ ok: false, reason: 'failed' as const }) })), 'false|bot_check_failed', 'bot check still required');
+  eq(sql(`select count(*) from public.careers_upload_intents`), before, 'no attempt opened');
+  const s = await go({ ...start, acceptance_session: S_ADMIN }); eq(s.body['ok'], true, 'Admin start');
+  files.upload((s.body['upload'] as { url: string }).url, pdf('acceptance'));
+  const fin = { action: 'finalize', attempt_id: s.body['attempt_id'], attempt_token: s.body['attempt_token'], language: 'en', notice_id: NOTICE(), recruitment_consent: true, talent_pool_consent: false, cv_filename: 'cv.pdf',
+    fields: { first_name: 'Fictional', last_name: 'Acceptance', email: 'acceptance@example.invalid', phone: '+52 55 0000 0000', location: 'Testville', position: 'Role', linkedin_url: null, comments: null } };
+  // finalize: the attempt token alone is not enough
+  eq([closed(await go(fin)), closed(await go({ ...fin, acceptance_session: S_EDITOR }))], ['false|closed', 'false|closed'], 'finalize refusals');
+  eq(sql(`select count(*) from public.careers_applications a join public.careers_jobs j on j.id=a.job_id where j.slug='acceptance-test-p5'`), '0', 'nothing stored');
+  const done = await go({ ...fin, acceptance_session: S_ADMIN }); eq(done.body['ok'], true, 'Admin finalize');
+  eq(sql(`select count(*) from public.careers_public_positions where slug like 'acceptance-test-%'`), '0', 'still not public');
+  // The fictional notice: in force (dated far in the past is not enough here, so it is made the newest) -> real vacancies are closed, the acceptance vacancy is not.
+  sql(`insert into public.careers_privacy_notices(version, language, effective_from, content_sha256, public_url) values ('ACCEPTANCE-TEST-1','en',now(),repeat('c',64),'https://example.invalid/privacy')`);
+  const real = await call({ action: 'context', slug: 'fictional-p5', language: 'en' }); eq([real.body['accepting'], real.body['reason']], [false, 'notice_unavailable'], 'real vacancy under the fictional notice');
+  const rs = await call({ action: 'start', slug: 'fictional-p5', turnstile_token: 'ok' }); files.upload((rs.body['upload'] as { url: string }).url, pdf('real'));
+  const rf = await call({ ...fin, attempt_id: rs.body['attempt_id'], attempt_token: rs.body['attempt_token'], notice_id: NOTICE() }); eq(closed(rf), 'false|notice_unavailable', 'real application under the fictional notice');
+  eq((await go({ ...ctx, acceptance_session: S_ADMIN })).body['accepting'], true, 'acceptance vacancy under the fictional notice');
+  // A real notice with a later date takes over again.
+  sql(`insert into public.careers_privacy_notices(version, language, effective_from, content_sha256, public_url) values ('TEST-AFTER','en',now(),repeat('d',64),'https://example.invalid/privacy')`);
+  eq((await call({ action: 'context', slug: 'fictional-p5', language: 'en' })).body['accepting'], true, 'real notice in force again');
+});
+
+await check('E12 database export: complete, encrypted, verified; older exports expire; consistency and erasure-ledger checks; a restore applies the current ledger so that nobody erased since returns', async () => {
+  park(); vault.objects.clear(); sql(`delete from public.careers_job_runs`, 'service_role');
+  const keep = await apply('fictional-p5', { email: 'export.keep@example.invalid' }), gone = await apply('fictional-p5', { email: 'export.gone@example.invalid', text: 'EXPORT-MARKER' });
+  await release(keep); await release(gone);
+  vault.objects.set('db/2020-01-01', new Uint8Array([1])); vault.objects.set('db/not-a-date', new Uint8Array([1]));
+  const r = await backupDue(maint()); eq([r.failed, Number(r['exported']) > 10], [0, true], 'daily run');
+  const day = new Date(nowMs()).toISOString().slice(0, 10), name = exportName(day), sealed = vault.objects.get(name)!;
+  eq([vault.objects.has('db/2020-01-01'), vault.objects.has('db/not-a-date'), !!sealed], [false, true, true], 'old export removed, unrelated object untouched');
+  const text = Buffer.from(sealed).toString('latin1');
+  eq([text.includes('export.gone'), text.includes('careers_applications'), text.includes(gone.id)], [false, false, false], 'nothing readable in the stored export');
+  eq([await openExport(randomBytes(32).toString('base64'), name, sealed), await openExport(BACKUP_KEY, 'db/2027-01-01', sealed)], [null, null], 'wrong key, or passed off under another date');
+  const opened = await openExport(BACKUP_KEY, name, sealed); if (!opened) throw new Error('export does not open');
+  const exp = opened.export;
+  eq(Object.keys(exp.tables).length, 15, 'tables');
+  for (const [table, rows] of Object.entries(exp.tables)) eq(rows.length, Number(sql(`select count(*) from public.${table}`)), `rows of ${table}`);
+  eq([exportProblems(exp), exp.tables['careers_applications']!.some((a) => a['submitted_email'] === 'export.gone@example.invalid')], [[], true], 'consistent, and it holds the person');
+  // Detection: a damaged export, a missing table, a broken link.
+  const broken = JSON.parse(JSON.stringify(exp)); broken.tables['careers_application_documents'][0]['application_id'] = randomUUID(); delete broken.tables['careers_consents'];
+  eq(exportProblems(broken), ['missing:careers_consents'], 'missing table');
+  broken.tables['careers_consents'] = []; broken.counts['careers_consents'] = 0;
+  eq(exportProblems(broken).some((p) => p.startsWith('orphan:careers_application_documents.application_id')), true, 'broken link');
+  // The person is erased AFTER the export was taken.
+  eq((await eraseApplication(eraseDeps, gone.id, 'data_request', ADMIN)).ok, true, 'erase');
+  const ledger = await db.select<LedgerEntry>('careers_erasure_log', 'select=application_id,candidate_id,scope,reason,erased_at&order=erased_at.asc');
+  const scrubbed = scrubExport(exp, ledger), row = scrubbed.export.tables['careers_applications']!.find((a) => a['id'] === gone.id)!;
+  eq([scrubbed.applications >= 1, row['submitted_email'], row['submitted_first_name'], row['comments'], row['anonymized_at'] !== null, JSON.stringify(scrubbed.export).includes('export.gone'), exportProblems(scrubbed.export)], [true, null, null, null, true, false, []], 'erased person is not in the scrubbed export');
+  eq(scrubbed.export.tables['careers_application_documents']!.filter((d) => d['application_id'] === gone.id).every((d) => d['deleted_at'] && d['original_filename'] === '[redacted]'), true, 'documents of the erased application');
+  eq(scrubbed.export.tables['careers_applications']!.find((a) => a['id'] === keep.id)!['submitted_email'], 'export.keep@example.invalid', 'everybody else is unchanged');
+  eq(scrubbed.export.tables['careers_erasure_log']!.length >= ledger.length, true, 'the ledger is carried forward');
+  eq(JSON.stringify(scrubExport(scrubbed.export, ledger).export), JSON.stringify(scrubbed.export), 'applying the ledger twice changes nothing');
+  // The same through the offline tool, as an operator would run it (key from the environment only).
+  const dir = `/tmp/p5-recovery-${randomUUID()}`; await Bun.$`mkdir -p ${dir}`.quiet(); await Bun.write(`${dir}/sealed`, sealed); await Bun.write(`${dir}/ledger.json`, JSON.stringify({ erasures: ledger }));
+  const tool = (...args: string[]) => Bun.spawnSync(['bun', 'scripts/careers/backup-tool.ts', ...args], { env: { ...process.env, CAREERS_BACKUP_KEY: BACKUP_KEY } });
+  eq([tool('open', `${dir}/sealed`, name, `${dir}/export.json`).exitCode, tool('check', `${dir}/export.json`).exitCode, tool('scrub', `${dir}/export.json`, `${dir}/ledger.json`, `${dir}/clean.json`).exitCode], [0, 0, 0], 'tool');
+  eq([(await Bun.file(`${dir}/clean.json`).text()).includes('export.gone'), (await Bun.file(`${dir}/export.json`).text()).includes('export.gone')], [false, true], 'tool output');
+  eq(Bun.spawnSync(['bun', 'scripts/careers/backup-tool.ts', 'open', `${dir}/sealed`, name, `${dir}/x.json`], { env: { ...process.env, CAREERS_BACKUP_KEY: randomBytes(32).toString('base64') } }).exitCode, 1, 'tool with a wrong key');
+  await Bun.$`rm -rf ${dir}`.quiet();
+  // Weekly verification: newest export opens and is consistent; the ledger matches the live records.
+  eq(await ledgerProblems({ db }), [], 'ledger consistent');
+  const v = await verifyBackups(maint()); eq([v.failed, v['export_verified']], [0, day], 'weekly verification');
+  vault.objects.set(name, sealed.slice(0, sealed.length - 9)); eq((await verifyBackups(maint())).failed, 1, 'damaged export detected');
+  vault.objects.delete(name); eq((await verifyBackups(maint())).failed, 1, 'missing export detected');
+  // A store that refuses the export: the run reports a failure and the CV copies are unaffected.
+  const refusing: BackupStore = { ...vault, put: async (k, b) => { if (k.startsWith('db/')) throw new Error('refused'); vault.objects.set(k, b); }, get: (k) => vault.get(k), remove: (k) => vault.remove(k), list: (p) => vault.list(p) };
+  const f = await backupDue(maint({ backup: refusing, copies: backupCopies(refusing) })); eq([f.failed, vault.objects.has(copyKey(keep.doc))], [1, true], 'export refused');
 });
 
 const failed = results.filter((r) => !r[1]);

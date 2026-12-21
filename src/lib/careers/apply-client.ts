@@ -1,7 +1,7 @@
 // The browser's side of a candidate application: context -> start -> upload to one private location -> finalize.
 // Candidate details live in memory only for the duration of the call: nothing is written to storage, cookies, the
 // address bar, logs or analytics, and nothing is sent anywhere but the application endpoint and the upload address it issues.
-import type { ApplicationSubmission, FailureReason, Lang, SubmissionResult, SubmitApplication } from './application';
+import type { ApplicationSubmission, FailureReason, Lang, PrivacyNoticeContent, SubmissionResult, SubmitApplication } from './application';
 import { findNotice, noticeChecksum } from './privacy-notices';
 
 const BASE = (import.meta.env['VITE_SUPABASE_URL'] as string | undefined) ?? '';
@@ -21,18 +21,22 @@ async function post(body: unknown, timeoutMs = 30_000): Promise<Answer> {
   return { status: res.status, body: parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {} };
 }
 
+/** Only the Admin acceptance page passes these: the Admin's own session (verified by the server on every step) and the fictional notice. */
+export interface AcceptanceOptions { session: () => Promise<string | null>; notices: readonly PrivacyNoticeContent[] }
+const withSession = async (body: Record<string, unknown>, acceptance?: AcceptanceOptions) => (acceptance ? { ...body, acceptance_session: await acceptance.session() } : body);
+
 /** Whether this vacancy accepts applications right now, as the server says. Any doubt means "not available". */
-export async function fetchApplyContext(slug: string, language: Lang): Promise<ApplyContext> {
+export async function fetchApplyContext(slug: string, language: Lang, acceptance?: AcceptanceOptions): Promise<ApplyContext> {
   const off: ApplyContext = { accepting: false, reason: 'disabled' };
   if (!BASE) return off;
   try {
-    const { status, body } = await post({ action: 'context', slug, language }, 15_000);
+    const { status, body } = await post(await withSession({ action: 'context', slug, language }, acceptance), 15_000);
     if (status !== 200 || body['ok'] !== true) return off;
     if (body['accepting'] !== true) return { accepting: false, reason: body['reason'] === 'closed' ? 'closed' : 'disabled' };
     const n = body['notice'] as Record<string, unknown> | undefined, siteKey = body['turnstile_site_key'], maxBytes = body['max_bytes'];
     if (!n || typeof n['id'] !== 'string' || typeof n['version'] !== 'string' || typeof n['content_sha256'] !== 'string' || typeof n['effective_from'] !== 'string' || typeof siteKey !== 'string' || !siteKey || typeof maxBytes !== 'number') return off;
     // The version the server will record must be the text this site shows, character for character.
-    const published = findNotice(n['version'], language);
+    const published = findNotice(n['version'], language, acceptance?.notices);
     if (!published || (await noticeChecksum(published.body)) !== n['content_sha256']) return off;
     return { accepting: true, notice: { id: n['id'], version: n['version'], language, effectiveDate: published.effectiveDate }, siteKey, maxBytes };
   } catch { return off; }
@@ -60,7 +64,7 @@ interface Attempt { id: string; token: string; expires: number; file: File }
 
 /** One submitter per open form. It remembers an uploaded attempt, so a repeated submission after a connection problem
  *  completes the same application instead of starting a second one (the server answers a repeat with the first result). */
-export function createSubmitter(context: () => ApplyContext | undefined): SubmitApplication {
+export function createSubmitter(context: () => ApplyContext | undefined, acceptance?: AcceptanceOptions): SubmitApplication {
   let attempt: Attempt | null = null;
   return async (s: ApplicationSubmission): Promise<SubmissionResult> => {
     const ctx = context();
@@ -70,7 +74,7 @@ export function createSubmitter(context: () => ApplyContext | undefined): Submit
       if (!attempt || attempt.file !== s.cv || attempt.expires - Date.now() < 60_000) {
         attempt = null;
         if (!s.verificationToken) return { ok: false, reason: 'verification' };
-        const started = await post({ action: 'start', slug: s.slug, turnstile_token: s.verificationToken });
+        const started = await post(await withSession({ action: 'start', slug: s.slug, turnstile_token: s.verificationToken }, acceptance));
         const up = started.body['upload'] as Record<string, unknown> | undefined;
         if (started.status !== 200 || started.body['ok'] !== true || !up || typeof up['url'] !== 'string' || typeof started.body['attempt_id'] !== 'string' || typeof started.body['attempt_token'] !== 'string') return fail(started.body);
         // The upload address must be on the same backend as the endpoint; anything else is refused.
@@ -81,9 +85,9 @@ export function createSubmitter(context: () => ApplyContext | undefined): Submit
       }
       s.onProgress?.('finishing', 100);
       const v = s.values;
-      const done = await post({ action: 'finalize', attempt_id: attempt.id, attempt_token: attempt.token, language: s.language, notice_id: ctx.notice.id, recruitment_consent: true,
+      const done = await post(await withSession({ action: 'finalize', attempt_id: attempt.id, attempt_token: attempt.token, language: s.language, notice_id: ctx.notice.id, recruitment_consent: true,
         talent_pool_consent: s.consents.futureOpportunities, cv_filename: s.cv.name,
-        fields: { first_name: v.firstName, last_name: v.lastName, email: v.email, phone: v.phone, location: v.location, position: v.position, linkedin_url: v.linkedin || null, comments: v.comments || null } }, 60_000);
+        fields: { first_name: v.firstName, last_name: v.lastName, email: v.email, phone: v.phone, location: v.location, position: v.position, linkedin_url: v.linkedin || null, comments: v.comments || null } }, acceptance), 60_000);
       if (done.status === 200 && done.body['ok'] === true) { attempt = null; return { ok: true, reference: typeof done.body['reference'] === 'string' ? done.body['reference'] : null }; }
       // Kept only where repeating the same attempt can still succeed.
       if (!['temporary', 'rate_limited', 'notice_changed', 'notice_unavailable', 'consent_required', 'invalid'].includes(String(done.body['code']))) attempt = null;

@@ -5,7 +5,8 @@
 import { eraseApplication, type EraseDeps, type EraseReason } from './erasure.ts';
 import { sha256Hex } from './ports.ts';
 
-export interface Staff { id: string; role: 'admin' | 'editor' }
+import type { Staff } from './session.ts';
+export type { Staff };
 export interface StaffDeps extends EraseDeps {
   /** The staff member behind a session token, checked with the sign-in service and the staff register; null for anyone else. */
   verifyStaff(sessionToken: string): Promise<Staff | null>;

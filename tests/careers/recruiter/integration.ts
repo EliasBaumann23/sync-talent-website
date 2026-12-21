@@ -207,6 +207,14 @@ await check('P2 Withdrawal of the future-opportunities consent: Admin only, only
   eq(d?.events.some((e) => e.event_type === 'consent_withdrawn' && e.actor_user_id === users.admin), true, 'history');
   await refused(() => admin.withdrawFutureConsent(t), 'second withdrawal');
 });
+await check('P3 Acceptance-test vacancies (Migration E): only an Admin may create one; never public; the marker cannot be added or removed', async () => {
+  const row = (slug: string) => ({ slug, title: 'Fictional', application_method: 'native' });
+  const e = await rawEditor.from('careers_jobs').insert(row('acceptance-test-by-editor') as never); eq(/Only an Admin/.test(e.error?.message ?? ''), true, 'editor');
+  const a = await rawAdmin.from('careers_jobs').insert(row('acceptance-test-by-admin') as never); eq(a.error, null, 'admin');
+  const r1 = await rawAdmin.from('careers_jobs').update({ slug: 'renamed-by-admin' } as never).eq('slug', 'acceptance-test-by-admin'); eq(/marker of a vacancy is permanent/.test(r1.error?.message ?? ''), true, 'marker removal');
+  const r2 = await rawAdmin.from('careers_jobs').update({ slug: 'acceptance-test-gained' } as never).eq('id', ids['job1'] ?? ''); eq(/marker of a vacancy is permanent/.test(r2.error?.message ?? ''), true, 'marker added');
+  const pub = await client(null).rpc('careers_public_jobs', { job_slug: 'acceptance-test-by-admin' } as never); eq(pub.data, [], 'visitor');
+});
 
 for (const [name, ok, detail] of results) console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : `\n      ${detail}`}`);
 const failures = results.filter(([, ok]) => !ok).length;

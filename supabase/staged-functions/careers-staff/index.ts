@@ -1,6 +1,7 @@
 // STAGED (Package 5, NOT deployed). Endpoint for signed-in recruitment staff: authorize and deliver a CV download,
 // erase an application. Every request needs the staff member's own session; nothing here is public.
-import { handleStaff, type Staff, type StaffDeps } from '../_shared/careers/staff.ts';
+import { staffOfSession } from '../_shared/careers/session.ts';
+import { handleStaff, type StaffDeps } from '../_shared/careers/staff.ts';
 import { backup, backupCopies, db, defaults, env, list, log, serviceKey, store, url } from '../_shared/careers/runtime.ts';
 
 const publicKey = env('SUPABASE_ANON_KEY');   // provided by the platform; identifies the project, grants nothing by itself
@@ -9,16 +10,7 @@ const call = (path: string, session: string, init: RequestInit = {}) => fetch(`$
 const deps: StaffDeps = {
   db, store, quarantineBucket: defaults.quarantineBucket, releasedBucket: defaults.releasedBucket, maxBytes: defaults.maxBytes, copies: backupCopies(backup), log, nowMs: () => Date.now(),
   randomToken: () => Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, '0')).join(''),
-  // The sign-in service says who the session belongs to (and refuses an expired, revoked or forged one); the staff register says whether that person is active staff.
-  async verifyStaff(session): Promise<Staff | null> {
-    const res = await call('/auth/v1/user', session);
-    if (res.status === 401 || res.status === 403) { await res.body?.cancel(); return null; }
-    if (!res.ok) { await res.body?.cancel(); throw new Error('auth'); }
-    const id = (await res.json())?.id;
-    if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/.test(id)) return null;
-    const row = (await db.select<{ role: string }>('careers_admin_users', `select=role&user_id=eq.${id}&active=is.true`))[0];
-    return row && (row.role === 'admin' || row.role === 'editor') ? { id, role: row.role } : null;
-  },
+  verifyStaff: (session) => staffOfSession(url, publicKey, db, session),
   async asStaff<T>(session: string, fn: string, args: Record<string, unknown>): Promise<T> {
     const res = await call(`/rest/v1/rpc/${fn}`, session, { method: 'POST', body: JSON.stringify(args) });
     if (!res.ok) { await res.body?.cancel(); throw new Error('rpc'); }

@@ -80,7 +80,7 @@ export function ApplicationsDashboard() {
             <label className="flex min-w-0 flex-col gap-2 text-sm font-medium">Position
               <select className={control} value={filters.jobId} onChange={(e) => set('jobId', e.target.value)}>
                 <option value="">All positions</option>
-                {(positions.data ?? []).map((p) => <option key={p.id} value={p.id}>{p.title} ({p.reference})</option>)}
+                {(positions.data ?? []).map((p) => <option key={p.id} value={p.id}>{p.title} ({p.reference}){isTestPosition(p) ? ' · Acceptance test' : ''}</option>)}
               </select>
             </label>
             <label className="flex min-w-0 flex-col gap-2 text-sm font-medium">Status

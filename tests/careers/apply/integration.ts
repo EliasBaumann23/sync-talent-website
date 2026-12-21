@@ -499,7 +499,10 @@ await check('R01b cleanup and finalization of one attempt at the same moment: an
     const a = await begin();
     // Artificial: the database never lets an attempt be both this old and still valid; rewritten here to force the race.
     sql(`update public.careers_upload_intents set created_at=now()-interval '140 minutes', expires_at=now()+interval '5 minutes' where id='${a.attempt_id}'`);
-    const [r] = i % 2 ? await Promise.all([fin(a), cleanupAbandonedUploads(house)]) : (await Promise.all([cleanupAbandonedUploads(house), fin(a)])).reverse() as [Awaited<ReturnType<typeof fin>>, unknown];   // both started in the same instant, in either order
+    // Both run at the same time. Finalization makes more round trips than cleanup, so in every second round cleanup starts a few
+    // milliseconds later (0 to 60 ms): that way both outcomes of the race are exercised.
+    const later = async () => { await new Promise((res) => setTimeout(res, [0, 5, 10, 20, 35, 60][i >> 1]!)); return cleanupAbandonedUploads(house); };
+    const [r] = i % 2 ? await Promise.all([fin(a), later()]) : (await Promise.all([cleanupAbandonedUploads(house), fin(a)])).reverse() as [Awaited<ReturnType<typeof fin>>, unknown];
     const apps = sql(`select count(*) from public.careers_applications a join public.careers_upload_intents i on i.idempotency_key=a.idempotency_key where i.id='${a.attempt_id}'`);
     if (r.body['ok']) { won.finalization += 1; eq([store.objects.has(key(a.url)), apps], [true, '1'], `accepted #${i}`); } else { won.cleanup += 1; eq([String(r.body['code']).replace('cv_missing', 'attempt_expired'), apps, store.objects.has(key(a.url))], ['attempt_expired', '0', false], `refused #${i}`); }
   }

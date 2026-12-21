@@ -5,7 +5,9 @@ import { hmacHex, sha256Hex, type BotResult, type Db, type Log, type Store } fro
 import { enqueueForReference } from './email.ts';
 import { basicPdfCheck, sanitizeFilename, validateFields } from './validation.ts';
 
-export interface Deps { db: Db; store: Store; verifyBot(token: unknown, ip: string | null): Promise<BotResult>; cfg: Config; log: Log; randomToken(): string; today(): string }
+export interface Deps { db: Db; store: Store; verifyBot(token: unknown, ip: string | null): Promise<BotResult>; cfg: Config; log: Log; randomToken(): string; today(): string;
+  /** true only for the session of an active Admin (acceptance-test vacancies); absent: such vacancies are always closed. */
+  verifyAdminSession?(session: string): Promise<boolean> }
 export interface ApplyRequest { method: string; contentType: string | null; body: string; ip: string | null; origin?: string }   // origin: what limits are counted against (defaults to ip)
 export type Code = 'invalid' | 'closed' | 'disabled' | 'busy' | 'rate_limited' | 'bot_check_failed' | 'temporary' | 'notice_unavailable' | 'notice_changed'
   | 'consent_required' | 'attempt_unknown' | 'attempt_expired' | 'conflict' | 'cv_missing' | 'cv_invalid';
@@ -17,6 +19,18 @@ const fail = (code: Code, extra: Record<string, unknown> = {}): ApplyResponse =>
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 export const MAX_BODY = 32_768;
+// Fictional vacancies of the hosted acceptance run. They are never public (Migration E), and this endpoint treats them
+// as closed unless the request carries the session of a signed-in Admin, which is verified here on every step. Every
+// other check (origin, limits, bot check, vacancy state, notice, document rules) applies to them unchanged.
+export const ACCEPTANCE_PREFIX = 'acceptance-test-';
+export const ACCEPTANCE_NOTICE = 'ACCEPTANCE-TEST';   // version prefix of the fictional notice; never valid for a real vacancy
+const SESSION = /^[A-Za-z0-9._-]{20,4096}$/;
+async function acceptancePass(p: Record<string, unknown>, d: Deps): Promise<boolean> {
+  const s = p['acceptance_session'];
+  if (typeof s !== 'string' || !SESSION.test(s) || !d.verifyAdminSession) return false;
+  try { return (await d.verifyAdminSession(s)) === true; } catch { d.log('acceptance_check_unavailable'); return false; }
+}
+const closedContext: ApplyResponse = { status: 200, body: { ok: true, accepting: false, reason: 'closed' } };
 
 /** Counts one hit per named limit. false = over a limit. Throws if the counter cannot be reached (callers then refuse). */
 async function withinLimits(d: Deps, hits: Array<[LimitName, string]>): Promise<boolean> {
@@ -61,11 +75,14 @@ async function context(p: Record<string, unknown>, d: Deps, origin: string): Pro
   const slug = p['slug'], language = p['language'];
   if (typeof slug !== 'string' || !SLUG.test(slug) || slug.length > 200 || (language !== 'en' && language !== 'es')) return invalid(d, origin);
   const limited = await guarded(d, [['context_origin', origin], ['context_global', 'all']]); if (limited) return limited;
+  const test = slug.startsWith(ACCEPTANCE_PREFIX);
+  if (test && !(await acceptancePass(p, d))) return closedContext;   // the same answer as for a vacancy that does not exist
   if ((await d.db.rpc<boolean>('careers_native_applications_enabled', {})) !== true) return { status: 200, body: { ok: true, accepting: false, reason: 'disabled' } };
   const jobs = await d.db.select<{ expires_at: string | null }>('careers_jobs', `select=expires_at&slug=eq.${slug}&status=eq.active&application_method=eq.native&or=(expires_at.is.null,expires_at.gt.now)&limit=1`);
   if (!jobs.length) return { status: 200, body: { ok: true, accepting: false, reason: 'closed' } };
   const notice = await currentNotice(d, language);
-  if (!notice) return { status: 200, body: { ok: true, accepting: false, reason: 'notice_unavailable' } };
+  // The fictional notice of the acceptance run is in force for acceptance-test vacancies only.
+  if (!notice || (!test && notice.version.startsWith(ACCEPTANCE_NOTICE))) return { status: 200, body: { ok: true, accepting: false, reason: 'notice_unavailable' } };
   if (!d.cfg.turnstileSiteKey) return { status: 200, body: { ok: true, accepting: false, reason: 'disabled' } };   // the form could not pass the bot check
   return { status: 200, body: { ok: true, accepting: true, notice, max_bytes: d.cfg.maxBytes, turnstile_site_key: d.cfg.turnstileSiteKey } };
 }
@@ -74,6 +91,7 @@ async function start(p: Record<string, unknown>, d: Deps, origin: string, ip: st
   const slug = p['slug'];
   if (typeof slug !== 'string' || !SLUG.test(slug) || slug.length > 200) return invalid(d, origin);
   const limited = await guarded(d, [['start_origin', origin], ['start_origin_day', origin], ['start_job', slug], ['start_global', 'all']]); if (limited) return limited;
+  if (slug.startsWith(ACCEPTANCE_PREFIX) && !(await acceptancePass(p, d))) return fail('closed');
   // No upload authorization of any kind before the bot check succeeds.
   const bot = await d.verifyBot(p['turnstile_token'], ip);
   if (!bot.ok) {
@@ -101,9 +119,11 @@ async function finalize(p: Record<string, unknown>, d: Deps, origin: string): Pr
   if (!checked.ok) return invalid(d, origin, { fields: checked.fields });
   const tokenHash = await sha256Hex(token);
   const payload = { ...checked.fields, language, notice_id: notice, recruitment_consent: true, talent_pool_consent: p['talent_pool_consent'] };
-  const intents = await d.db.select<{ storage_path: string; consumed_at: string | null; removed_at: string | null; expires_at: string }>('careers_upload_intents', `select=storage_path,consumed_at,removed_at,expires_at&id=eq.${attempt}&token_sha256=eq.${tokenHash}&limit=1`);
+  const intents = await d.db.select<{ storage_path: string; consumed_at: string | null; removed_at: string | null; expires_at: string; job: { slug: string } | null }>('careers_upload_intents', `select=storage_path,consumed_at,removed_at,expires_at,job:careers_jobs(slug)&id=eq.${attempt}&token_sha256=eq.${tokenHash}&limit=1`);
   const intent = intents[0];
-  if (!intent) return fail('attempt_unknown');   // same answer for an unknown attempt and a wrong token
+  if (!intent || !intent.job) return fail('attempt_unknown');   // same answer for an unknown attempt and a wrong token
+  if (intent.job.slug.startsWith(ACCEPTANCE_PREFIX)) { if (!(await acceptancePass(p, d))) return fail('closed'); }
+  else if (!intent.consumed_at) { const inForce = await currentNotice(d, language); if (!inForce || inForce.version.startsWith(ACCEPTANCE_NOTICE)) return fail('notice_unavailable'); }
   if (!intent.consumed_at && (intent.removed_at || Date.parse(intent.expires_at) <= Date.now())) return fail('attempt_expired');
   let file: Record<string, unknown> | null = null;
   if (!intent.consumed_at) {

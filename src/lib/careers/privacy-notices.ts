@@ -11,6 +11,16 @@ import type { Lang, PrivacyNoticeContent } from './application';
 
 export const publishedNotices: PrivacyNoticeContent[] = [];
 
+// NOT a Privacy Notice. Fictional placeholder for the technical acceptance run with fictional data only. It is shown
+// nowhere on the public site: only the signed-in Admin acceptance page uses it, and the application service refuses it
+// for every real vacancy. It is registered in the database with an effective date far in the past, so that any real
+// version takes precedence at once.
+export const ACCEPTANCE_NOTICE_VERSION = 'ACCEPTANCE-TEST-1';
+export const acceptanceNotices: PrivacyNoticeContent[] = [
+  { version: ACCEPTANCE_NOTICE_VERSION, language: 'en', effectiveDate: '2000-01-01', purposes: [], body: 'FICTIONAL TEST NOTICE. This is not a Privacy Notice. It exists only for technical acceptance tests with fictional data and is never shown to candidates.' },
+  { version: ACCEPTANCE_NOTICE_VERSION, language: 'es', effectiveDate: '2000-01-01', purposes: [], body: 'AVISO DE PRUEBA FICTICIO. Este texto no es un Aviso de Privacidad. Existe únicamente para pruebas técnicas de aceptación con datos ficticios y nunca se muestra a candidatos.' },
+];
+
 export async function noticeChecksum(body: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body));
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
