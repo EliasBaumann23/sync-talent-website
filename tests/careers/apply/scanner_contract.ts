@@ -1,10 +1,11 @@
-// Focused test of the Stage 4.2B review corrections in the staged backend (ATLAS-SCN-01, -03, -04, caller address,
-// reuse of stored results). No database, no network: the database, file store and transport are stand-ins [MOCK].
+// Focused test of the staged backend without a database or network: answer contract (ATLAS-SCN-01, -03), caller address,
+// and Revision 3: verification of Google identity tokens and the lease ticket. Stand-ins are marked [MOCK].
 //   bun run tests/careers/apply/scanner_contract.ts
 import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import { limitIdentity, trustedCallerAddress } from '../../../supabase/staged-functions/_shared/careers/address.ts';
-import { DOCUMENT_LEASE_MS, FUNCTION_BUDGET_MS, SCAN_LOCK_SECONDS, inspectPendingDocuments } from '../../../supabase/staged-functions/_shared/careers/housekeeping.ts';
-import type { Db, Store } from '../../../supabase/staged-functions/_shared/careers/ports.ts';
+import * as G from '../../../supabase/staged-functions/_shared/careers/google-identity.ts';
+import * as P from '../../../supabase/staged-functions/_shared/careers/pull.ts';
 import * as S from '../../../supabase/staged-functions/_shared/careers/scanner.ts';
 
 const results: Array<[string, boolean, string]> = [];
@@ -13,7 +14,7 @@ async function check(name: string, fn: () => Promise<void> | void) { try { await
 
 const NOW = Date.parse('2026-12-19T12:00:00Z'), iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z'), H = 3600_000;
 const bytes = new TextEncoder().encode('%PDF-1.4 fictional'), sha = createHash('sha256').update(bytes).digest('hex');
-const req: S.InspectionRequest = { request_id: randomUUID(), document_id: randomUUID(), sha256: sha, size_bytes: bytes.length, bytes };
+const req: S.InspectionRequest = { request_id: randomUUID(), document_id: randomUUID(), sha256: sha, size_bytes: bytes.length };
 type J = Record<string, unknown>;
 const good = (over: J = {}, pdf: J = {}, scan: J = {}, sig: J | null = {}): J => ({ request_id: req.request_id, document_id: req.document_id, sha256: sha, size_bytes: bytes.length, processed_at: iso(NOW), policy_version: '1.1.0', retryable: false,
   pdf_inspection: { result: 'passed', engine: 'sync-pdf-policy/1.1.0 qpdf/12.2.0 pikepdf/10.18.5', reasons: [], ...pdf },
@@ -49,104 +50,102 @@ await check('C04 consistency: results that contradict their own details are not 
     ['produced an hour ago', good({ processed_at: iso(NOW - H) }), 'error|error'], ['processing time not a timestamp', good({ processed_at: '19 Dec 2026' }), 'error|error']];
   for (const [name, raw, expected] of cases) eq(p(raw), expected, name);
 });
-const reply = (body: string | ReadableStream<Uint8Array>, init: ResponseInit = {}) => (async () => new Response(body, init)) as unknown as typeof fetch;
-await check('C05 [MOCK transport] the answer is read up to 16,384 bytes and no further: a declared or an undeclared oversized answer is refused', async () => {
-  const ok = await S.httpScanner('https://x.run.app', async () => 't', reply(JSON.stringify(good()))).inspect(req); eq(p(ok), 'passed|clean', 'normal answer');
+await check('C05 input is read up to 16,384 bytes and no further: a declared or an undeclared oversized request, non-JSON and invalid text are refused', async () => {
+  const msg = (body: string | ReadableStream<Uint8Array>, init: ResponseInit = {}) => new Response(body, init);
+  eq(p(await S.readBoundedJson(msg(JSON.stringify(good())))), 'passed|clean', 'normal input');
   let pulled = 0; const endless = () => new ReadableStream<Uint8Array>({ pull(c) { pulled += 1; if (pulled > 5000) c.close(); else c.enqueue(new Uint8Array(1024).fill(32)); } });
-  for (const [name, f] of [['declared 5 MB', reply('{}', { headers: { 'content-length': '5000000' } })], ['undeclared, endless', reply(endless())], ['20,000 bytes of valid JSON', reply(JSON.stringify({ ...good(), pad: 'x'.repeat(20_000) }))],
-    ['not JSON', reply('<html>')], ['invalid text encoding', reply(new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new Uint8Array([0x7b, 0xff, 0xfe, 0x7d])); c.close(); } }))]] as Array<[string, typeof fetch]>) {
-    let msg = 'accepted'; try { await S.httpScanner('https://x.run.app', async () => 't', f).inspect(req); } catch (e) { msg = e instanceof S.ScannerUnavailable ? 'unavailable' : 'error'; } eq(msg, 'error', name);
+  for (const [name, m] of [['declared 5 MB', msg('{}', { headers: { 'content-length': '5000000' } })], ['undeclared, endless', msg(endless())], ['20,000 bytes of valid JSON', msg(JSON.stringify({ ...good(), pad: 'x'.repeat(20_000) }))],
+    ['not JSON', msg('<html>')], ['invalid text encoding', msg(new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new Uint8Array([0x7b, 0xff, 0xfe, 0x7d])); c.close(); } }))]] as Array<[string, Response]>) {
+    let out = 'accepted'; try { await S.readBoundedJson(m); } catch { out = 'refused'; } eq(out, 'refused', name);
   }
-  if (pulled > 40) throw new Error(`an endless answer was read for ${pulled} KB`);
+  if (pulled > 40) throw new Error(`an endless input was read for ${pulled} KB`);
+});
+await check('C06 a lone positive result is withheld: positive results are submitted only as the pair of one inspection', () => {
+  eq([S.pairOnly({ inspection: 'passed', inspectionEngine: 'a', scan: 'error', scanEngine: null }), S.pairOnly({ inspection: 'error', inspectionEngine: null, scan: 'clean', scanEngine: 'b' }), S.pairOnly({ inspection: 'rejected', inspectionEngine: 'a', scan: 'error', scanEngine: null })],
+    [{ inspection: 'error', inspectionEngine: null, scan: 'error', scanEngine: null }, { inspection: 'error', inspectionEngine: null, scan: 'error', scanEngine: null }, { inspection: 'rejected', inspectionEngine: 'a', scan: 'error', scanEngine: null }], 'pairOnly');
 });
 
-// ---- stand-ins for the database and file store
-function world(docs: Array<Partial<S.PendingDoc> & { id: string }>, opt: { answer?: J; refuseRelease?: boolean } = {}) {
-  const rpc: string[] = [], updates: string[] = [], objects = new Map<string, Uint8Array>(docs.map((d) => [`careers-cv-quarantine/${d.storage_path}`, bytes]));
-  const db: Db = {
-    async rpc<T>(name: string, args: Record<string, unknown>) { rpc.push(name === 'careers_record_document_checks' ? `record ${args['p_inspection']}|${args['p_scan']}` : name);
-      return (name === 'careers_job_start' ? 'run-1' : name === 'careers_record_document_checks' ? { ok: true, inspection_status: args['p_inspection'], scan_status: args['p_scan'], releasable: args['p_inspection'] === 'passed' && args['p_scan'] === 'clean', ...(opt.answer ?? {}) } : true) as T; },
-    async select<T>(table: string) { return (table === 'careers_job_runs' ? [{ id: 'run-1' }] : docs.map((d) => ({ scan_attempts: 0, inspection_status: 'pending', scan_status: 'pending', inspected_at: null, scanned_at: null, sha256: sha, size_bytes: bytes.length, ...d }))) as T[]; },
-    async update(_t: string, filter: string, patch: Record<string, unknown>) { updates.push(`${Object.keys(patch).join(',')} ${filter.slice(0, 46)}`); if (opt.refuseRelease && 'released_at' in patch) throw new Error('database request failed (400)'); return 1; },
-  } as unknown as Db;
-  const store: Store = { async signUpload() { throw new Error('no'); }, async download(b, path) { return objects.get(`${b}/${path}`) ?? null; }, async put(b, path, data) { objects.set(`${b}/${path}`, data); }, async remove(b, paths) { for (const x of paths) objects.delete(`${b}/${x}`); } };
-  return { db, store, rpc, updates, objects };
-}
-const deps = (w: ReturnType<typeof world>, scanner: S.Scanner, over: Partial<S.DocDeps> = {}) => ({ db: w.db, store: w.store, scanner, quarantineBucket: 'careers-cv-quarantine', releasedBucket: 'careers-cv', maxBytes: 10_485_760, log: () => {}, uuid: () => randomUUID(), nowMs: () => NOW, ...over });
-const answering = (make: (q: S.InspectionRequest) => unknown, ready = true): S.Scanner => ({ inspect: async (q) => make(q), warm: async () => ready });
-const fresh = (q: S.InspectionRequest) => ({ ...good(), request_id: q.request_id, document_id: q.document_id });
-const doc = (n: number, over: Partial<S.PendingDoc> = {}) => ({ id: randomUUID(), storage_path: `a/${n}`, sha256: sha, size_bytes: bytes.length, ...over });
-const status = (code: number, body: string) => S.httpScanner('https://x.run.app', async () => 't', (async (u: string | URL | Request) => String(u).endsWith('/readyz') ? new Response('{}', { status: 200 }) : new Response(body, { status: code })) as typeof fetch);
+// ---- Google identity tokens. REAL: RS256 signatures and their verification. MOCK: Google itself. The keys are made for
+//      this run and the key endpoint is a local stand-in; whether real Google tokens carry exactly these claims can only
+//      be verified on the hosted platform.
+const CFG = { audience: 'https://abcdefghijklmnopqrst.supabase.co/functions/v1/careers-scanner', subject: '112233445566778899001', email: 'careers-scanner-runtime@fictional-project.iam.gserviceaccount.com' };
+const b64u = (v: string | Uint8Array) => Buffer.from(v as never).toString('base64url');
+const rsa = async (bits = 2048) => { const k = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: bits, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']); return { priv: k.privateKey, jwk: await crypto.subtle.exportKey('jwk', k.publicKey) }; };
+const k1 = await rsa(), k2 = await rsa(), stranger = await rsa(), weak = await rsa(1024);
+let clock = Date.parse('2026-12-21T18:00:00Z'), fetched = 0, up = true, published: Array<Record<string, unknown>> = [{ ...k1.jwk, kid: 'kid-1', use: 'sig' }], maxAge = 3600;
+const endpoint = (async (u: string | URL | Request) => { fetched += 1; if (String(u) !== G.GOOGLE_JWKS_URL) throw new Error('wrong address'); if (!up) return new Response('down', { status: 503 });
+  return new Response(JSON.stringify({ keys: published }), { headers: { 'cache-control': `public, max-age=${maxAge}, must-revalidate` } }); }) as unknown as typeof fetch;
+const claims = (over: J = {}): J => ({ iss: 'https://accounts.google.com', aud: CFG.audience, azp: CFG.subject, sub: CFG.subject, email: CFG.email, email_verified: true, iat: Math.floor(clock / 1000) - 10, exp: Math.floor(clock / 1000) + 3590, ...over });
+const mint = async (c: J = claims(), key = k1.priv, header: J = { alg: 'RS256', typ: 'JWT', kid: 'kid-1' }) => { const body = `${b64u(JSON.stringify(header))}.${b64u(JSON.stringify(c))}`;
+  return `${body}.${b64u(new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(body))))}`; };
+const outcome = async (v: (t: unknown) => Promise<G.Identity>, t: unknown) => { try { const id = await v(t); return `ok ${id.sub} ${id.email}`; } catch (e) { return e instanceof G.IdentityError ? e.code : `threw ${(e as Error).message}`; } };
+const verifier = () => G.googleVerifier(CFG, endpoint, () => clock);
 
-await check('C06 [MOCK] the service says it cannot work (signatures unusable 503, busy 429): nothing is recorded, no attempt is counted, the file stays in quarantine', async () => {
-  for (const [code, body] of [[503, '{"error":"signatures_stale","retryable":true}'], [503, '{"error":"warming","retryable":true}'], [429, '{"error":"busy","retryable":true}']] as Array<[number, string]>) {
-    const d = doc(1), w = world([d]); eq([await S.processDocument(deps(w, status(code, body)), d), w.rpc, [...w.objects.keys()]], ['deferred', [], ['careers-cv-quarantine/a/1']], `${code} ${body}`);
-  }
-  const d = doc(2), w = world([d]); eq([await S.processDocument(deps(w, status(500, '{"error":"internal"}')), d), w.rpc], ['retry', ['record error|error']], 'an unexplained failure still counts as an attempt');
+await check('G01 [real signatures, MOCK key endpoint] a valid token of the configured service account for this endpoint is accepted; keys are downloaded once from the fixed address and cached; ten simultaneous first requests share one download', async () => {
+  fetched = 0; const v = verifier(), t = await mint();
+  eq([await outcome(v, t), await outcome(v, await mint()), fetched], [`ok ${CFG.subject} ${CFG.email}`, `ok ${CFG.subject} ${CFG.email}`, 1], 'accepted, one download');
+  eq(await outcome(v, await mint(claims({ iss: 'accounts.google.com' }))), `ok ${CFG.subject} ${CFG.email}`, 'the second issuer spelling Google documents');
+  fetched = 0; const cold = verifier(); eq([[...new Set(await Promise.all(Array.from({ length: 10 }, () => outcome(cold, t))))], fetched], [[`ok ${CFG.subject} ${CFG.email}`], 1], 'ten at once');
 });
-await check('C07 [MOCK] the queue: signatures not usable at the readiness check -> no document is leased; unusable during the run -> the run stops and the remaining documents are not leased', async () => {
-  const docs = [doc(1), doc(2), doc(3)]; let w = world(docs), asked = 0;
-  let r = await inspectPendingDocuments({ ...deps(w, answering((q) => { asked += 1; return fresh(q); }, false)), nowMs: () => NOW });
-  eq([r, asked, w.updates.filter((u) => u.startsWith('scan_locked_until')).length, w.rpc.filter((x) => x.startsWith('record'))], [{ ran: true, processed: 0, failed: 0 }, 0, 0, []], 'not ready');
-  w = world(docs); const flaky: S.Scanner = { warm: async () => true, inspect: async (q) => { asked += 1; if (asked > 1) throw new S.ScannerUnavailable(503); return fresh(q); } }; asked = 0;
-  r = await inspectPendingDocuments({ ...deps(w, flaky), nowMs: () => NOW });
-  eq([r.processed, r.failed, asked, w.updates.filter((u) => u.startsWith('scan_locked_until')).length, w.rpc.filter((x) => x.startsWith('record'))], [1, 0, 2, 2, ['record passed|clean']], 'first released, second deferred, third untouched');
+await check('G02 [real signatures, MOCK key endpoint] refused: wrong issuer, audience, subject, e-mail, unverified e-mail, expired, post-dated, over-long lifetime, wrong or missing signature, altered content, other algorithms, malformed input', async () => {
+  const v = verifier(), now = Math.floor(clock / 1000), valid = await mint(), [h, c, s] = valid.split('.') as [string, string, string];
+  const hs = async () => { const body = `${b64u(JSON.stringify({ alg: 'HS256', typ: 'JWT', kid: 'kid-1' }))}.${b64u(JSON.stringify(claims()))}`; const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(String(k1.jwk.n)), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    return `${body}.${b64u(new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(body))))}`; };
+  const cases: Array<[string, unknown, string]> = [
+    ['issuer: another host', await mint(claims({ iss: 'https://accounts.google.com.evil.example' })), 'issuer'], ['issuer: Google securetoken', await mint(claims({ iss: 'https://securetoken.google.com/x' })), 'issuer'], ['issuer missing', await mint(claims({ iss: undefined })), 'issuer'],
+    ['audience: another endpoint', await mint(claims({ aud: 'https://abcdefghijklmnopqrst.supabase.co/functions/v1/careers-apply' })), 'audience'], ['audience: the scanner address of the old design', await mint(claims({ aud: 'https://careers-scanner-abc.a.run.app' })), 'audience'],
+    ['audience: a list that contains this endpoint', await mint(claims({ aud: [CFG.audience, 'https://other.example'] })), 'audience'], ['audience: trailing slash', await mint(claims({ aud: `${CFG.audience}/` })), 'audience'], ['audience missing', await mint(claims({ aud: undefined })), 'audience'],
+    ['subject: another service account', await mint(claims({ sub: '999999999999999999999' })), 'subject'], ['subject as a number', await mint(claims({ sub: 112233445566 })), 'subject'], ['subject missing (e-mail right)', await mint(claims({ sub: undefined })), 'subject'],
+    ['e-mail: another account, same subject', await mint(claims({ email: 'other@fictional-project.iam.gserviceaccount.com' })), 'email'], ['e-mail missing (token without format=full)', await mint(claims({ email: undefined, email_verified: undefined })), 'email'],
+    ['e-mail not verified', await mint(claims({ email_verified: false })), 'email'], ['verified flag as text', await mint(claims({ email_verified: 'true' })), 'email'],
+    ['expired one second ago', await mint(claims({ iat: now - 3601, exp: now - 1 })), 'expired'], ['expires exactly now', await mint(claims({ iat: now - 3600, exp: now })), 'expired'], ['no expiry', await mint(claims({ exp: undefined })), 'malformed'], ['expiry as text', await mint(claims({ exp: String(now + 100) })), 'malformed'],
+    ['issued two minutes in the future', await mint(claims({ iat: now + 120, exp: now + 3720 })), 'not_yet_valid'], ['not valid before a later time', await mint(claims({ nbf: now + 600 })), 'not_yet_valid'], ['no issuance time', await mint(claims({ iat: undefined })), 'malformed'],
+    ['valid for two hours', await mint(claims({ iat: now - 10, exp: now + 7190 })), 'lifetime'], ['valid for ten years', await mint(claims({ iat: now - 10, exp: now + 315_360_000 })), 'lifetime'],
+    ['signed by an unknown key under a known key name', await mint(claims(), stranger.priv), 'signature'], ['claims replaced, signature kept', `${h}.${b64u(JSON.stringify(claims({ exp: now + 3599 })))}.${s}`, 'signature'], ['signature of another token', `${h}.${c}.${(await mint(claims({ iat: now - 20 }))).split('.')[2]}`, 'signature'],
+    ['signature truncated', `${h}.${c}.${s.slice(0, 40)}`, 'signature'], ['algorithm "none"', `${b64u(JSON.stringify({ alg: 'none', typ: 'JWT', kid: 'kid-1' }))}.${c}.AA`, 'algorithm'], ['shared-secret algorithm keyed with the public key', await hs(), 'algorithm'],
+    ['algorithm RS512', await mint(claims(), k1.priv, { alg: 'RS512', typ: 'JWT', kid: 'kid-1' }), 'algorithm'], ['no key name', await mint(claims(), k1.priv, { alg: 'RS256', typ: 'JWT' }), 'malformed'], ['unknown key name', await mint(claims(), k1.priv, { alg: 'RS256', typ: 'JWT', kid: 'kid-x' }), 'key_unknown'],
+    ['two parts', `${h}.${c}`, 'malformed'], ['four parts', `${valid}.x`, 'malformed'], ['empty', '', 'malformed'], ['not text', { token: valid }, 'malformed'], ['missing', undefined, 'malformed'], ['header not JSON', `${b64u('not json')}.${c}.${s}`, 'malformed'], ['claims a list', `${h}.${b64u('[1]')}.${s}`, 'malformed'],
+    ['with spaces', ` ${valid}`, 'malformed'], ['over 4,096 characters', await mint(claims({ pad: 'x'.repeat(4000) })), 'malformed']];
+  for (const [name, token, code] of cases) eq(await outcome(v, token), code, name);
+  eq(await outcome(v, valid), `ok ${CFG.subject} ${CFG.email}`, 'the valid token is still accepted afterwards');
 });
-await check('C08 [MOCK] deadlines: a document is not started unless a whole inspection fits, a release is not started unless it fits, and the queue starts nothing late', async () => {
-  let d = doc(1), w = world([d]), asked = 0; const sc = answering((q) => { asked += 1; return fresh(q); });
-  eq([await S.processDocument(deps(w, sc, { deadlineMs: NOW + S.INSPECT_RESERVE_MS }), d), asked, w.rpc], ['deferred', 0, []], 'not enough time for an inspection');
-  d = doc(2); w = world([d]); let t = NOW; const slow = answering((q) => { t += 40_000; return { ...fresh(q), processed_at: iso(t) }; });
-  eq([await S.processDocument(deps(w, slow, { deadlineMs: NOW + 80_000, nowMs: () => t }), d), w.rpc, [...w.objects.keys()]], ['retry', ['record passed|clean'], ['careers-cv-quarantine/a/2']], 'results stored, release left to the next run');
-  const docs = [doc(1), doc(2)]; w = world(docs); let clock = NOW; asked = 0;
-  const r = await inspectPendingDocuments({ ...deps(w, answering((q) => { asked += 1; clock += 70_000; return { ...fresh(q), processed_at: iso(clock) }; })), nowMs: () => clock, startedMs: NOW });
-  eq([asked, r.processed + r.failed, w.updates.filter((u) => u.startsWith('scan_locked_until')).length], [1, 1, 1], 'after a 70-second document the second one is not leased (135 s budget)');
-  eq([S.SERVICE_REQUEST_BUDGET_MS < S.INSPECT_TIMEOUT_MS, S.INSPECT_TIMEOUT_MS < 60_000, S.WARM_TIMEOUT_MS + S.TOKEN_TIMEOUT_MS + S.STORE_TIMEOUT_MS + S.INSPECT_RESERVE_MS + S.RELEASE_RESERVE_MS + 2 * S.DB_TIMEOUT_MS > FUNCTION_BUDGET_MS,
-    S.WARM_TIMEOUT_MS + S.TOKEN_TIMEOUT_MS + S.STORE_TIMEOUT_MS + S.INSPECT_RESERVE_MS <= FUNCTION_BUDGET_MS, FUNCTION_BUDGET_MS + S.DB_TIMEOUT_MS < 150_000, SCAN_LOCK_SECONDS * 1000 > 150_000, DOCUMENT_LEASE_MS > 150_000],
-    [true, true, true, true, true, true, true], 'service 45 s < call 50 s < platform 60 s; a cold start still leaves room for one inspection; work ends before the 150 s platform limit; lock and lease outlive it');
+await check('G03 [MOCK key endpoint] key rotation: a new key is picked up by one early download; a withdrawn key stops working at the next download; unknown key names cannot cause more than one download a minute', async () => {
+  fetched = 0; published = [{ ...k1.jwk, kid: 'kid-1' }]; const v = verifier(), t1 = await mint(), t2 = await mint(claims(), k2.priv, { alg: 'RS256', typ: 'JWT', kid: 'kid-2' });
+  eq([await outcome(v, t1), fetched], [`ok ${CFG.subject} ${CFG.email}`, 1], 'first key');
+  published = [{ ...k1.jwk, kid: 'kid-1' }, { ...k2.jwk, kid: 'kid-2' }];
+  eq([await outcome(v, t2), fetched], ['key_unknown', 1], 'within a minute of the last download: no second download');
+  clock += 61_000; eq([await outcome(v, await mint(claims(), k2.priv, { alg: 'RS256', typ: 'JWT', kid: 'kid-2' })), await outcome(v, await mint()), fetched], [`ok ${CFG.subject} ${CFG.email}`, `ok ${CFG.subject} ${CFG.email}`, 2], 'both keys valid during the overlap');
+  for (let i = 0; i < 50; i++) await outcome(v, await mint(claims(), k1.priv, { alg: 'RS256', typ: 'JWT', kid: `flood-${i}` }));
+  eq(fetched, 2, 'fifty unknown key names within the minute');
+  published = [{ ...k2.jwk, kid: 'kid-2' }]; clock += 61_000; await outcome(v, await mint(claims(), k1.priv, { alg: 'RS256', typ: 'JWT', kid: 'flood-x' }));
+  eq([fetched, await outcome(v, await mint()), await outcome(v, await mint(claims(), k2.priv, { alg: 'RS256', typ: 'JWT', kid: 'kid-2' }))], [3, 'key_unknown', `ok ${CFG.subject} ${CFG.email}`], 'the withdrawn key is gone with the next download');
+  published = [{ ...k1.jwk, kid: 'kid-1' }];
 });
-await check('C09 [MOCK] a stored pair is reused for an interrupted release only up to 24 hours; an older or undated pair is inspected again, never released as it is', async () => {
-  let asked = 0; const sc = answering((q) => { asked += 1; return fresh(q); }); const stored = { inspection_status: 'passed', scan_status: 'clean' };
-  eq(S.MAX_REUSED_RESULT_AGE_MS, 24 * H, 'the reuse period');
-  for (const [name, times, inspections] of [['both 23 h old', { inspected_at: iso(NOW - 23 * H), scanned_at: iso(NOW - 23 * H) }, 0], ['both 25 h old', { inspected_at: iso(NOW - 25 * H), scanned_at: iso(NOW - 25 * H) }, 1],
-    ['scan 25 h old', { inspected_at: iso(NOW - H), scanned_at: iso(NOW - 25 * H) }, 1], ['inspection 25 h old', { inspected_at: iso(NOW - 25 * H), scanned_at: iso(NOW - H) }, 1], ['no result times', {}, 1],
-    ['one time missing', { inspected_at: iso(NOW - H), scanned_at: null }, 1]] as Array<[string, Partial<S.PendingDoc>, number]>) {
-    asked = 0; const d = doc(1, { ...stored, ...times }), w = world([d]);
-    eq([await S.processDocument(deps(w, sc), d), asked, w.rpc, w.objects.has('careers-cv/a/1')], ['released', inspections, inspections ? ['record passed|clean'] : [], true], name);
-  }
-  // an expired pair whose fresh inspection is negative or incomplete is not released
-  for (const [name, raw, outcome, recorded] of [['fresh inspection rejects', good({}, { result: 'rejected', reasons: ['javascript'] }), 'blocked', 'record rejected|clean'],
-    ['fresh inspection incomplete', good({ retryable: true }, {}, { result: 'error', code: 'scan_timeout' }, null), 'retry', 'record error|error']] as Array<[string, J, string, string]>) {
-    const d = doc(1, { ...stored, inspected_at: iso(NOW - 30 * H), scanned_at: iso(NOW - 30 * H) }), w = world([d]);
-    eq([await S.processDocument(deps(w, answering((q) => ({ ...raw, request_id: q.request_id, document_id: q.document_id }))), d), w.rpc, w.objects.has('careers-cv/a/1')], [outcome, [recorded], false], name);
-  }
-  // the database refuses the release (pair expired or replaced meanwhile, document erased): nothing stays in the staff bucket
-  const d = doc(1, { ...stored, inspected_at: iso(NOW - H), scanned_at: iso(NOW - H) }), w = world([d], { refuseRelease: true });
-  eq([await S.processDocument(deps(w, sc), d), [...w.objects.keys()]], ['retry', ['careers-cv-quarantine/a/1']], 'release refused by the database');
+await check('G04 [MOCK key endpoint] key cache: bounded lifetime taken from the endpoint, expired keys are never used, an unreachable or unusable endpoint means refusal, and service resumes by itself', async () => {
+  fetched = 0; maxAge = 3600; const v = verifier(); eq(await outcome(v, await mint()), `ok ${CFG.subject} ${CFG.email}`, 'loaded');
+  clock += 3500_000; eq([await outcome(v, await mint()), fetched], [`ok ${CFG.subject} ${CFG.email}`, 1], 'still cached after 58 minutes');
+  up = false; clock += 200_000; eq([await outcome(v, await mint()), fetched], ['keys_unavailable', 2], 'expired and the endpoint is down');
+  eq([await outcome(v, await mint()), fetched], ['keys_unavailable', 2], 'no second attempt within the minute');
+  up = true; clock += 61_000; eq([await outcome(v, await mint()), fetched], [`ok ${CFG.subject} ${CFG.email}`, 3], 'resumes');
+  maxAge = 99_999_999; fetched = 0; const long = verifier(); await outcome(long, await mint()); clock += G.KEYS_MAX_TTL_MS + 1000; await outcome(long, await mint()); eq(fetched, 2, 'a huge max-age is capped at 12 hours'); maxAge = 3600;
+  const unusable: Array<[string, Array<Record<string, unknown>>]> = [['no keys', []], ['nine keys', Array.from({ length: 9 }, (_, i) => ({ ...k1.jwk, kid: `k${i}` }))], ['a 1024-bit key', [{ ...weak.jwk, kid: 'kid-1' }]], ['an elliptic-curve key', [{ kty: 'EC', kid: 'kid-1', crv: 'P-256', x: 'x', y: 'y' }]],
+    ['a key marked for encryption', [{ ...k1.jwk, kid: 'kid-1', use: 'enc' }]], ['a key without a name', [{ ...k1.jwk }]]];
+  for (const [name, keys] of unusable) { published = keys; eq(await outcome(verifier(), await mint()), 'keys_unavailable', name); }
+  published = [{ ...k1.jwk, kid: 'kid-1', pad: 'x'.repeat(20_000) }]; eq(await outcome(verifier(), await mint()), 'keys_unavailable', 'an oversized key document'); published = [{ ...k1.jwk, kid: 'kid-1' }];
+  const src = readFileSync(new URL('../../../supabase/staged-functions/_shared/careers/google-identity.ts', import.meta.url), 'utf8') + readFileSync(new URL('../../../supabase/staged-functions/careers-scanner/index.ts', import.meta.url), 'utf8');
+  eq([/console\.|\blog\(/.test(readFileSync(new URL('../../../supabase/staged-functions/_shared/careers/google-identity.ts', import.meta.url), 'utf8')), /SA_KEY|private_key|client_email/.test(src), existsSync(new URL('../../../supabase/staged-functions/_shared/careers/google.ts', import.meta.url))], [false, false, false], 'the verifier logs nothing; no service account key is read anywhere; the key-based module is gone');
 });
-await check('C11 [MOCK] positive results are submitted only as the pair of one inspection; negative results always; the database answer must agree with the verdict', async () => {
-  const with_ = (raw: J) => answering((q) => ({ ...raw, request_id: q.request_id, document_id: q.document_id }));
-  const half1 = good({ retryable: true }, {}, { result: 'error', code: 'scan_timeout' }, null), half2 = good({ retryable: true }, { result: 'error', reasons: ['inspection_timeout'] });
-  const rejected = good({}, { result: 'rejected', reasons: ['javascript'] }), infected = good({}, {}, { result: 'infected' });
-  const rejectedHalf = good({ retryable: true }, { result: 'rejected', reasons: ['javascript'] }, { result: 'error', code: 'scan_timeout' }, null);
-  eq([S.pairOnly({ inspection: 'passed', inspectionEngine: 'a', scan: 'error', scanEngine: null }), S.pairOnly({ inspection: 'error', inspectionEngine: null, scan: 'clean', scanEngine: 'b' })],
-    [{ inspection: 'error', inspectionEngine: null, scan: 'error', scanEngine: null }, { inspection: 'error', inspectionEngine: null, scan: 'error', scanEngine: null }], 'a lone positive result is withheld');
-  for (const [name, raw, outcome, recorded] of [['passed + error', half1, 'retry', 'record error|error'], ['error + clean', half2, 'retry', 'record error|error'], ['rejected + clean', rejected, 'blocked', 'record rejected|clean'],
-    ['passed + infected', infected, 'blocked', 'record passed|infected'], ['rejected + error', rejectedHalf, 'blocked', 'record rejected|error'], ['passed + clean', good(), 'released', 'record passed|clean']] as Array<[string, J, string, string]>) {
-    const d = doc(1), w = world([d]); eq([await S.processDocument(deps(w, with_(raw)), d), w.rpc, w.objects.has('careers-cv/a/1')], [outcome, [recorded], outcome === 'released'], name);
-  }
-  // the database stored something else than this inspection's verdict: never released
-  for (const [name, raw, answer, outcome] of [
-    ['verdict passed + clean, database holds a rejection', good(), { inspection_status: 'rejected', scan_status: 'clean', releasable: false }, 'blocked'],
-    ['verdict passed + clean, database holds an infection', good(), { inspection_status: 'passed', scan_status: 'infected', releasable: false }, 'blocked'],
-    ['verdict passed + clean, database stored nothing', good(), { inspection_status: 'pending', scan_status: 'failed', releasable: false }, 'retry'],
-    ['verdict passed + clean, pair stored but not releasable', good(), { inspection_status: 'passed', scan_status: 'clean', releasable: false }, 'retry'],
-    ['verdict passed + clean, answer without statuses', good(), { inspection_status: undefined, scan_status: undefined, releasable: true }, 'retry'],
-    ['verdict rejected, database still reports a releasable pair', rejected, { inspection_status: 'passed', scan_status: 'clean', releasable: true }, 'retry'],
-    ['verdict infected, database still reports a releasable pair', infected, { inspection_status: 'passed', scan_status: 'clean', releasable: true }, 'retry'],
-    ['incomplete verdict, database reports a releasable pair of an earlier inspection', half1, { inspection_status: 'passed', scan_status: 'clean', releasable: true }, 'retry'],
-    ['database refused the record', good(), { ok: false, code: 'malformed_result' }, 'retry']] as Array<[string, J, J, string]>) {
-    const d = doc(1), w = world([d], { answer }); eq([await S.processDocument(deps(w, with_(raw)), d), w.objects.has('careers-cv/a/1'), w.updates.filter((u) => u.startsWith('bucket'))], [outcome, false, []], name);
-  }
+await check('T01 lease ticket: issued and read back unchanged; any alteration, another key, another version or an over-long value reads as no ticket; a short key is refused', async () => {
+  const secret = 'ticket-test-secret-0123456789-0123456789-abcdef', l: P.Lease = { document_id: randomUUID(), request_id: randomUUID(), sha256: sha, size_bytes: bytes.length, lease_expires_at: '2026-12-21T18:05:00.123Z', subject: CFG.subject };
+  const t = await P.signTicket(secret, l), [v, body, mac] = t.split('.') as [string, string, string];
+  eq([await P.readTicket(secret, t), t.length < 500], [l, true], 'round trip');
+  const flip = (x: string, i: number) => x.slice(0, i) + (x[i] === 'A' ? 'B' : 'A') + x.slice(i + 1);
+  for (const [name, bad] of [['payload changed', `${v}.${flip(body, 5)}.${mac}`], ['signature changed', `${v}.${body}.${flip(mac, 3)}`], ['version changed', `v2.${body}.${mac}`], ['signature removed', `${v}.${body}.`], ['padded', `${t}A`], ['a list', [t]], ['nothing', null],
+    ['1,100 characters', `${v}.${'A'.repeat(1050)}.${mac}`]] as Array<[string, unknown]>) eq(await P.readTicket(secret, bad), null, name);
+  eq(await P.readTicket('another-secret-0123456789-0123456789-abcdefgh', t), null, 'another key');
+  let msg = ''; try { await P.signTicket('short', l); } catch (e) { msg = (e as Error).message; } eq(msg, 'ticket key unavailable', 'short key');
+  eq([P.LEASE_MS, P.RESULT_LOCK_MS > 150_000, P.FUNCTION_BUDGET_MS + S.DB_TIMEOUT_MS < 150_000, P.DOWNLOAD_URL_SECONDS, P.LEASE_MS / 1000 > 140, P.CANDIDATES, P.MAX_STORED_RELEASES_PER_POLL, P.REQUEUE_BELOW_ATTEMPTS, S.MAX_REUSED_RESULT_AGE_MS],
+    [300_000, true, true, 120, true, 10, 2, 5, 24 * H], 'durations: lease 300 s > the worker\'s 140 s per document; processing lock outlives the 150 s platform limit; work stops before it; link 120 s; reuse 24 h');
 });
 await check('C10 caller address: complete IPv6 parsing, one canonical spelling per address, IPv4-mapped addresses folded, limits per IPv6 /64', () => {
   const a = (v: string) => trustedCallerAddress((n) => (n === 'cf-connecting-ip' ? v : null));
