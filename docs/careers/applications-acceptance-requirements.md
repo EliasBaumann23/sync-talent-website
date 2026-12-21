@@ -253,3 +253,16 @@ Local results in `docs/careers/package-5.md` section 2. Open for the hosted run 
 | Cloud Shell trigger and measurement script, 5 scenarios | simulated, pass | NOT EXECUTED |
 
 Permanently local-only by nature: S06 (late result needs the scanner's identity) and R01 (retention expiry needs months). Both are covered by the backend suite against the real database.
+
+## L. Package 5 final review corrections (21 Dec 2026)
+
+| Item | Local | Hosted |
+| --- | --- | --- |
+| A. Emergency stop, containment separate from clean-up: 8 interruption scenarios | pass (local simulation) | NOT EXECUTED; the stop script is used only if needed |
+| B. One-snapshot export (Migration F, E13) and rehearsal (7 groups) | pass | NOT EXECUTED: rehearsal, post-check, permanent run |
+| C. Erasure record before erasure; recovery refuses an incomplete ledger (E14) | pass | E01, K01 of the acceptance run (records appear in R2) |
+| Recovery drill: total loss, fresh database, erasures applied, CVs restored, access last (E16) | pass, second local database | NOT EXECUTED: needs a separate project; rule suspension by the migration role and identity recreation NOT VERIFIED |
+| D. Source comparison both ways, verified rollback | simulated against a stand-in CLI | NOT EXECUTED |
+| Acceptance window fictional-only (Migration F trigger; V05, G01, G02; setup probe) | pass | NOT EXECUTED |
+
+Unchanged from section K: S06 and R01 stay local-only by nature.

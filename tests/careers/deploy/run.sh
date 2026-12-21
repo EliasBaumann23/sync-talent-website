@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Tests supabase-deploy-package5.ps1 against a stand-in for "npx supabase" (standin-npx.py): the "project" is a folder,
+# nothing is contacted. The stand-in bundles, like the real CLI, only the modules a function imports, and can be told
+# to fail a download, return an empty or partial one, drop, change or add a deployed file, and fail delete, deploy or list.
+# Needs PowerShell: nix shell nixpkgs#powershell. NOT VERIFIED by this test: the folder layout of a real download.
+set -uo pipefail; T=${DEPLOY_TEST_DIR:-/tmp/ps1test}; REPO="$(cd "$(dirname "$0")/../../.." && pwd)"; mkdir -p $T/bin; cp "$REPO/tests/careers/deploy/standin-npx.py" $T/bin/npx.cmd; chmod +x $T/bin/npx.cmd
+reset() { rm -rf $T/home $T/store $T/tmp $T/pkg $T/calls.log $T/secrets.json; mkdir -p $T/home $T/store $T/tmp $T/pkg/deploy/careers-applications $T/pkg/staged-supabase
+  cp -r "$REPO/supabase/staged-functions" $T/pkg/staged-supabase/staged-functions; cp "$REPO/deploy/careers-applications/supabase-deploy-package5.ps1" $T/pkg/deploy/careers-applications/
+  for f in careers-apply careers-housekeeping careers-scanner; do mkdir -p $T/store/$f/$f $T/store/$f/_shared/careers; printf "// EARLIER %s\nimport { x } from '../_shared/careers/old.ts';\n" $f > $T/store/$f/$f/index.ts; echo "export const x = 1; // EARLIER shared of $f" > $T/store/$f/_shared/careers/old.ts; done; }
+PS() { ( cd $T/pkg && env PATH="$T/bin:$PATH" USERPROFILE=$T/home TEMP=$T/tmp STANDIN_STORE=$T/store "$@" nix shell nixpkgs#powershell -c pwsh -NoLogo -NoProfile -File deploy/careers-applications/supabase-deploy-package5.ps1 ${ARGS:-} > $T/out.txt 2>&1; echo $? ); }
+N=0; BAD=0; t() { N=$((N+1)); local name="$1" want="$2" pattern="$3"; shift 3; local rc; rc=$("$@"); if [ "$rc" = "$want" ] && grep -qE "$pattern" $T/out.txt; then echo "PASS  $name"; else echo "FAIL  $name (exit $rc, wanted $want / $pattern)"; tail -n 6 $T/out.txt; BAD=$((BAD+1)); fi; }
+V() { ARGS=-VerifyOnly PS "$@"; }; R() { ARGS=-Rollback PS "$@"; }
+reset; t "deployment: four functions deployed, 53 required files verified in both directions" 0 "all [0-9]+ required files of 4 functions .*nothing else is deployed" PS env
+t "verify-only passes on an unchanged deployment" 0 "SOURCE COMPARISON PASSED" V env
+rm $T/store/careers-apply/_shared/careers/turnstile.ts; t "a shared module missing in the deployment" 1 "careers-apply : _shared/careers/turnstile.ts \(required, missing" V env
+reset; t "a shared module that is only imported by another shared module is missing" 1 "careers-staff : _shared/careers/s3.ts \(required, missing" PS env STANDIN_DROP=careers-staff:_shared/careers/s3.ts
+reset; t "an unexpected file in the deployment" 1 "not-reviewed.ts \(deployed, but not part" PS env STANDIN_EXTRA=careers-scanner
+reset; t "a changed shared module" 1 "careers-housekeeping : _shared/careers/ports.ts \(differs\)" PS env STANDIN_TAMPER_SHARED=careers-housekeeping
+reset; PS env >/dev/null
+t "a partial download that reports success" 1 "careers-apply : _shared/careers/apply.ts \(required, missing" V env STANDIN_PARTIAL_DOWNLOAD=careers-apply
+t "an empty download that reports success" 1 "careers-staff \(the download is empty\)" V env STANDIN_EMPTY_DOWNLOAD=careers-staff
+t "a failed download" 1 "careers-scanner \(download failed\)" V env STANDIN_FAIL_DOWNLOAD=careers-scanner
+reset; rm $T/pkg/staged-supabase/staged-functions/_shared/careers/s3.ts; t "an incomplete package is refused before anything is deployed" 1 "imports a file that does not exist" PS env; [ "$(grep -c 'functions deploy' $T/calls.log 2>/dev/null || true)" = 0 ] || { echo "FAIL  something was deployed"; BAD=$((BAD+1)); }
+reset; PS env >/dev/null
+t "rollback: verified" 0 "Rolled back and verified" R env
+reset; PS env >/dev/null
+t "rollback: delete fails -> not reported as rolled back" 1 "careers-staff is STILL DEPLOYED" R env STANDIN_FAIL_DELETE=1
+t "rollback: one redeploy fails -> reported, the others restored" 1 "careers-housekeeping was NOT redeployed" R env STANDIN_FAIL_DEPLOY=careers-housekeeping
+t "rollback: a restored function differs from the saved one" 1 "careers-scanner : careers-scanner/index.ts \(differs\)" R env STANDIN_TAMPER=careers-scanner
+t "rollback: the function list cannot be read -> removal not confirmed" 1 "is not confirmed" R env STANDIN_FAIL_LIST=1
+t "rollback repeated: completes" 0 "Rolled back and verified" R env
+reset; t "deployment interrupted at the third function" 1 "deploy careers-staff failed" PS env STANDIN_FAIL_DEPLOY=careers-staff
+B1=$(cd $T/home && find . -type f | sort | xargs sha256sum | sha256sum); t "resumed: completes" 0 "Deployed and verified" PS env; B2=$(cd $T/home && find . -type f | sort | xargs sha256sum | sha256sum)
+N=$((N+1)); [ "$B1" = "$B2" ] && echo "PASS  the saved backup is byte-identical after the resumed run" || { echo "FAIL  backup changed"; BAD=$((BAD+1)); }
+reset; t "rollback without a backup changes nothing" 1 "No complete backup" R env
+echo; echo "$((N-BAD)) of $N passed"; exit $BAD

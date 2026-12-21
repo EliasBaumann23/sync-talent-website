@@ -3,6 +3,12 @@
 //   bun acceptance.ts prepare      creates the three temporary sign-in identities            (then: acceptance-setup.sql)
 //   bun acceptance.ts run          every test, the erasure of all fictional applications     (then: acceptance-teardown.sql)
 //   bun acceptance.ts finish       deletes the temporary identities, final integrity checks, writes the report
+// When anything fails or is interrupted (containment is separate from clean-up):
+//   bun acceptance.ts contain      closes the fictional vacancy and deactivates the temporary staff with the backend key.
+//                                  "run" does this by itself when it ends, fails or is interrupted. It cannot switch
+//                                  native applications off: that is acceptance-emergency-stop.sql, which needs nothing from this script.
+//   bun acceptance.ts contained    checks that the project is contained and that nothing can be submitted
+//   bun acceptance.ts cleanup      after acceptance-recover.sql: erases every fictional application (then teardown, finish)
 // "prepare", "run" and "finish" change the hosted project and refuse to start unless ACCEPTANCE_AUTHORIZED carries the
 // sentence below, which is set only after Elias authorized the Package 6 run. The same script runs unchanged against
 // the local simulation (ACCEPTANCE_TARGET=local): there the sign-in service, storage, Google identity, bot check,
@@ -29,7 +35,7 @@ interface Result { id: string; title: string; status: 'PASS' | 'FAIL' | 'NOT EXE
 if (!/^https?:\/\//.test(BASE) || SERVICE.length < 30 || ANON.length < 20) { console.error('SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY and SUPABASE_PUBLISHABLE_KEY are required'); process.exit(2); }
 if (!LOCAL && !/^https:\/\/whshftshatlasonqjsxe\.supabase\.co$/.test(BASE)) { console.error('unexpected project address'); process.exit(2); }
 if (LOCAL && !/^http:\/\/127\.0\.0\.1:\d+$/.test(BASE)) { console.error('the local simulation runs on 127.0.0.1 only'); process.exit(2); }
-if (['prepare', 'run', 'finish'].includes(phase) && !LOCAL && env['ACCEPTANCE_AUTHORIZED'] !== SENTENCE) { console.error(`This phase changes the hosted project. It runs only with ACCEPTANCE_AUTHORIZED="${SENTENCE}".`); process.exit(2); }
+if (['prepare', 'run', 'cleanup', 'finish'].includes(phase) && !LOCAL && env['ACCEPTANCE_AUTHORIZED'] !== SENTENCE) { console.error(`This phase changes the hosted project. It runs only with ACCEPTANCE_AUTHORIZED="${SENTENCE}".`); process.exit(2); }
 mkdirSync(WORK, { recursive: true });
 const state: State = existsSync(STATE) ? JSON.parse(readFileSync(STATE, 'utf8')) : { users: {}, apps: [], results: [] };
 const save = () => { writeFileSync(STATE, JSON.stringify(state)); chmodSync(STATE, 0o600); };
@@ -61,10 +67,14 @@ const TEST_JOBS = `job:careers_jobs!inner(slug)&job.slug=like.acceptance-test-*`
 function rec(id: string, title: string, status: Result['status'], detail = '') {
   state.results = state.results.filter((r) => !(r.id === id && r.phase === phase)); state.results.push({ id, title, status, detail: detail.slice(0, 400), phase, where: WHERE }); save();
   console.log(`${status === 'PASS' ? 'PASS ' : status === 'FAIL' ? 'FAIL ' : 'NOT EXECUTED'}  ${id} ${title}${detail && status !== 'PASS' ? `\n        ${detail.slice(0, 400)}` : ''}`);
+  // LOCAL SIMULATION ONLY: interruption tests. "kill" ends the process at once, as a crash or a closed terminal would; "fail" raises an error.
+  if (LOCAL && env['ACCEPTANCE_ABORT_AFTER'] === id) { if (env['ACCEPTANCE_ABORT_MODE'] === 'fail') throw new Fatal(`simulated failure after ${id}`); console.log(`SIMULATED CRASH after ${id}`); process.exit(97); }
 }
+class Fatal extends Error {}
 class Skip extends Error {}
 async function check(id: string, title: string, run: () => Promise<string | void>) {
-  try { rec(id, title, 'PASS', (await run()) ?? ''); } catch (e) { rec(id, title, e instanceof Skip ? 'NOT EXECUTED' : 'FAIL', e instanceof Error ? e.message : String(e)); }
+  let out: string; try { out = (await run()) ?? ''; } catch (e) { rec(id, title, e instanceof Skip ? 'NOT EXECUTED' : 'FAIL', e instanceof Error ? e.message : String(e)); return; }
+  rec(id, title, 'PASS', out);
 }
 function eq(actual: unknown, expected: unknown, what: string) { const a = JSON.stringify(actual), e = JSON.stringify(expected); if (a !== e) throw new Error(`${what}: expected ${e}, got ${a}`); }
 const need = (ok: unknown, what: string) => { if (!ok) throw new Error(what); };
@@ -90,7 +100,8 @@ async function until(what: string, cond: () => Promise<boolean>, minutes = WAIT_
   for (;;) { if (await cond()) return; if (Date.now() > end) throw new Error(`not reached within ${minutes} minutes: ${what}`); await pump(); }
 }
 async function browser(key: string, file: string, future: boolean): Promise<App> {
-  const pdf = join(FIX, file), bytes = new Uint8Array(readFileSync(pdf)), mail = `atlas.acceptance.${key}.${randomBytes(3).toString('hex')}@example.invalid`;
+  // Hosted: the mail provider's own test address (it accepts the message and delivers nowhere; an invented domain would be refused or bounce).
+  const pdf = join(FIX, file), bytes = new Uint8Array(readFileSync(pdf)), mail = LOCAL ? `atlas.acceptance.${key}.${randomBytes(3).toString('hex')}@example.invalid` : `delivered+atlas-${key}-${randomBytes(3).toString('hex')}@resend.dev`;
   const p = Bun.spawnSync(['python3', join(HERE, 'acceptance_browser.py')], { env: { ...env, ACC_SITE: SITE, ACC_EMAIL: PEOPLE.admin, ACC_PASSWORD: state.users.admin!.password, ACC_SLUG: SLUG, ACC_PDF: pdf, ACC_FIRST: 'Fictional', ACC_LAST: `Acceptance ${key.toUpperCase()}`,
     ACC_CANDIDATE_EMAIL: mail, ACC_FUTURE: future ? '1' : '0', ACC_SCREENSHOT: join(WORK, `confirmation-${key}.png`) }, stderr: 'pipe' });
   const line = p.stdout.toString().trim().split('\n').pop() ?? ''; let out: any = {}; try { out = JSON.parse(line); } catch { /* reported below */ }
@@ -105,6 +116,33 @@ async function browser(key: string, file: string, future: boolean): Promise<App>
   state.apps = state.apps.filter((x) => x.key !== key); state.apps.push(app); save(); return app;
 }
 const app = (key: string) => { const a = state.apps.find((x) => x.key === key); if (!a) throw new Skip(`application ${key.toUpperCase()} was not submitted`); return a; };
+
+// The temporary identities, found by address when the state file is gone.
+async function identities(): Promise<Partial<Record<Who, string>>> {
+  const out: Partial<Record<Who, string>> = {};
+  for (let page = 1; page <= 20; page++) {
+    const r = await call(`/auth/v1/admin/users?page=${page}&per_page=200`); if (r.status !== 200) throw new Error(`the sign-in identities could not be listed (${r.status})`);
+    const list = (r.body?.users ?? []) as Array<{ id: string; email?: string }>;
+    for (const who of Object.keys(PEOPLE) as Who[]) { const u = list.find((x) => x.email === PEOPLE[who]); if (u) out[who] = u.id; }
+    if (list.length < 200) break;
+  }
+  return out;
+}
+/** In-band containment with the backend key: the fictional vacancy is closed and the temporary staff deactivated. Never throws. */
+async function contain(): Promise<{ vacancy: boolean; staff: boolean }> {
+  const patch = async (path: string, body: unknown) => { try { const r = await call(`/rest/v1/${path}`, { method: 'PATCH', body, headers: { Prefer: 'return=minimal' } }); return r.status < 300; } catch { return false; } };
+  const vacancy = await patch('careers_jobs?slug=like.acceptance-test-*&status=in.(active,on_hold)', { status: 'closed' });
+  let staffOk = true;
+  try { const ids = Object.values({ ...(await identities()), ...Object.fromEntries(Object.entries(state.users).map(([k, v]) => [k, v!.id])) }); if (ids.length) staffOk = await patch(`careers_admin_users?user_id=in.(${ids.join(',')})&active=is.true`, { active: false }); } catch { staffOk = false; }
+  console.log(`\nCONTAINMENT (backend key): fictional vacancy closed: ${vacancy ? 'yes' : 'FAILED'}; temporary staff deactivated: ${staffOk ? 'yes' : 'FAILED'}.`);
+  console.log('Native applications are STILL SWITCHED ON for the project until acceptance-emergency-stop.sql (or acceptance-teardown.sql) is executed. EXECUTE IT NOW.');
+  return { vacancy, staff: staffOk };
+}
+// The acceptance window stays fictional-only: no real native vacancy active, no real application received.
+async function windowIntact(base: Record<string, unknown>) {
+  eq([await count('careers_jobs?select=*&status=eq.active&application_method=eq.native&slug=not.like.acceptance-test-*'), await count(`careers_applications?select=id,job:careers_jobs!inner(slug)&job.slug=not.like.acceptance-test-*`),
+    await count('careers_public_positions?select=*&slug=like.acceptance-test-*')], [0, base['real_applications'], 0], 'real native vacancies active, real applications, fictional vacancies public');
+}
 
 // ---- phases
 if (phase === 'baseline') {
@@ -127,6 +165,10 @@ if (phase === 'baseline') {
   rec('P01', 'three temporary sign-in identities created (no email is sent to them; they are deleted by "finish")', 'PASS');
   console.log('\nNEXT: execute acceptance-setup.sql, then: bun acceptance.ts run');
 } else if (phase === 'run') {
+  let ended = false;
+  const stop = async (why: string) => { if (ended) return; ended = true; console.log(`\nRUN STOPPED: ${why}`); await contain(); process.exit(1); };
+  process.on('SIGINT', () => { void stop('interrupted'); }); process.on('SIGTERM', () => { void stop('terminated'); });
+  try {
   if (!existsSync(join(FIX, 'clean-1.pdf'))) throw new Error(`fixtures missing: bash make_fixtures.sh ${FIX}`);
   const S = { admin: await signIn('admin'), editor: await signIn('editor'), outsider: await signIn('outsider') };
   const base = state.baseline ?? {};
@@ -156,6 +198,7 @@ if (phase === 'baseline') {
     eq([r.status, r.body?.code, await count('careers_upload_intents?select=*')], [403, 'bot_check_failed', before], 'refusal');
     return LOCAL ? 'bot check is a stand-in locally' : '';
   });
+  await check('V05', 'acceptance window: only fictional applications are possible (no real native vacancy active, none can be activated: checked by the setup script)', async () => { await windowIntact(base); });
   await check('V04', 'no real vacancy accepts applications under the fictional notice', async () => {
     const real = (await rest('careers_jobs?select=slug&status=eq.active&application_method=eq.native&slug=not.like.acceptance-test-*')); eq(real.length, 0, 'active real native vacancies');
     const inForce = (await rest('careers_privacy_notices?select=version,effective_from&language=eq.en&effective_from=lte.now&order=effective_from.desc,created_at.desc&limit=1'))[0];
@@ -171,6 +214,11 @@ if (phase === 'baseline') {
     eq((await rest(`careers_consents?select=purpose,action&application_id=eq.${app('b').id}&order=purpose`)).map((c) => `${c.purpose}:${c.action}`), ['recruitment:granted', 'talent_pool:declined'], 'consents of B');
     eq((await rest(`careers_email_outbox?select=kind&application_id=eq.${a.id}&order=kind`)).length, 2, 'queued emails of A');
     eq(await count('careers_public_positions?select=*'), (base['counts'] as Record<string, number>)?.['careers_public_positions'], 'public list');
+  });
+
+  await check('G01', 'acceptance window after the submissions: still fictional-only; every queued email belongs to a fictional application', async () => {
+    await windowIntact(base);
+    eq(await count(`careers_email_outbox?select=id,application:careers_applications!inner(job:careers_jobs!inner(slug))&application.job.slug=not.like.acceptance-test-*&created_at=gte.${state.started}`), 0, 'emails queued for a real application during the window');
   });
 
   // ---- inspection and scanning by the real scanner
@@ -309,26 +357,83 @@ if (phase === 'baseline') {
     eq(await count(`careers_applications?select=id,job:careers_jobs!inner(slug)&job.slug=not.like.acceptance-test-*`), base['real_applications'], 'real applications');
     need((await count(`careers_applications?select=id,${TEST_JOBS}`)) >= state.apps.length, 'fictional applications are missing');
   });
+  await check('G02', 'acceptance window at the end of the run: still fictional-only', async () => { await windowIntact(base); });
+  } catch (e) { await stop(`error: ${e instanceof Error ? e.message : String(e)}`); }
+  // The window is closed as soon as the tests end, whatever their result; the switch itself goes off with the next SQL step.
+  ended = true; const c = await contain();
+  const open = state.results.some((r) => r.phase === 'run' && r.id === 'Z01' && r.status === 'PASS') && c.vacancy && c.staff;
+  console.log(open ? '\nNEXT: execute acceptance-teardown.sql, then: bun acceptance.ts finish' : '\nNOT CLEAN: execute acceptance-emergency-stop.sql NOW. Then: acceptance-recover.sql, bun acceptance.ts cleanup, acceptance-teardown.sql, bun acceptance.ts finish');
+  if (!open) process.exit(1);
+} else if (phase === 'contain') {
+  const c = await contain(); process.exit(c.vacancy && c.staff ? 0 : 1);
+} else if (phase === 'contained') {
+  // After acceptance-emergency-stop.sql (or teardown part 1). Reads, and requests that must be refused; changes nothing.
+  await check('X01', 'contained: native applications off, no fictional vacancy open, no temporary staff member active, no real native vacancy active', async () => {
+    const ids = Object.values(await identities());
+    eq([(await rpc('careers_native_applications_enabled', {})).body, await count('careers_jobs?select=*&slug=like.acceptance-test-*&status=in.(active,on_hold)'), ids.length ? await count(`careers_admin_users?select=*&user_id=in.(${ids.join(',')})&active=is.true`) : 0,
+      await count('careers_jobs?select=*&status=eq.active&application_method=eq.native'), await count('careers_public_positions?select=*&slug=like.acceptance-test-*')], [false, 0, 0, 0, 0], 'state');
+  });
+  await check('X02', 'contained: nothing can be submitted, by a visitor or with the temporary Admin session; no upload address is issued', async () => {
+    const before = await count('careers_upload_intents?select=*'); let admin: string | null = null; try { admin = await signIn('admin'); } catch { /* no identity or no password: the visitor checks below still apply */ }
+    const look = (r: { body: any }) => `${r.body?.accepting ?? r.body?.ok}|${r.body?.reason ?? r.body?.code ?? ''}`, ctx = { action: 'context', slug: SLUG, language: 'en' }, start = { action: 'start', slug: SLUG, turnstile_token: 'x' };
+    const answers = [look(await apply(ctx)), look(await apply(start))]; if (admin) answers.push(look(await apply({ ...ctx, acceptance_session: admin })), look(await apply({ ...start, acceptance_session: admin })));
+    need(answers.every((x) => x.startsWith('false|')), `an application step is open: ${answers.join(', ')}`);
+    eq(await count('careers_upload_intents?select=*'), before, 'upload attempts opened');
+    if (admin) eq((await staff(admin, { action: 'grant', document_id: '00000000-0000-4000-8000-000000000000' })).status, 401, 'the deactivated temporary Admin is still accepted as staff');
+    return admin ? '' : 'temporary Admin session not available: visitor checks only';
+  });
+  await check('X03', 'contained: the real records are as before the run', async () => {
+    const base = state.baseline; if (!base) throw new Skip('no baseline in the state file'); const now = await snapshot();
+    eq([now['public_slugs'], now['real_applications'], (now['counts'] as Record<string, number>)['careers_clients']], [base['public_slugs'], base['real_applications'], (base['counts'] as Record<string, number>)['careers_clients']], 'public vacancies, real applications, clients');
+  });
+  process.exit(state.results.some((r) => r.phase === 'contained' && r.status === 'FAIL') ? 1 : 0);
+} else if (phase === 'cleanup') {
+  // After an emergency stop and acceptance-recover.sql. Erases every fictional application through the real erasure path.
+  need((await rpc('careers_native_applications_enabled', {})).body === false && (await count('careers_jobs?select=*&slug=like.acceptance-test-*&status=in.(active,on_hold)')) === 0, 'not contained: execute acceptance-emergency-stop.sql first');
+  if (!state.users.admin) {   // the state file is gone: the temporary Admin gets a new password
+    const id = (await identities()).admin; need(id, 'the temporary Admin identity does not exist: erase the labelled fictional applications from the recruiter screen instead');
+    const password = randomBytes(24).toString('base64url'), r = await call(`/auth/v1/admin/users/${id}`, { method: 'PUT', body: { password } }); need(r.status === 200, `the temporary Admin password could not be reset (${r.status})`);
+    state.users.admin = { id: id!, password }; save();
+  }
+  const admin = await signIn('admin');
+  await check('Y01', 'clean-up: every fictional application erased through the real erasure path; no fictional file left in either bucket', async () => {
+    const left = await rest(`careers_applications?select=id,${TEST_JOBS}&anonymized_at=is.null`);
+    for (const row of left) { const r = await staff(admin, { action: 'erase', application_id: row.id, reason: 'manual' }); need(r.status === 200, `erasure refused (${r.status} ${r.body?.code}); if 401: execute acceptance-recover.sql first`); }
+    eq(await count(`careers_applications?select=id,${TEST_JOBS}&anonymized_at=is.null`), 0, 'fictional applications with personal data');
+    const docs = await rest(`careers_application_documents?select=storage_path,deleted_at,application:careers_applications!inner(job:careers_jobs!inner(slug))&application.job.slug=like.acceptance-test-*`);
+    for (const d of docs) eq([!!d.deleted_at, await stored('careers-cv', d.storage_path), await stored('careers-cv-quarantine', d.storage_path)], [true, false, false], 'document of a fictional application');
+    // uploads that were started and never finished: their files are removed and the attempts closed
+    for (const u of await rest('careers_upload_intents?select=id,storage_path&consumed_at=is.null&removed_at=is.null')) {
+      const [folder, name] = String(u.storage_path).split('/'); await call(`/storage/v1/object/careers-cv-quarantine/${folder}/${name}`, { method: 'DELETE' });
+      await call(`/rest/v1/careers_upload_intents?id=eq.${u.id}&consumed_at=is.null`, { method: 'PATCH', body: { removed_at: new Date().toISOString() } });
+    }
+    return `${left.length} erased now`;
+  });
   console.log('\nNEXT: execute acceptance-teardown.sql, then: bun acceptance.ts finish');
+  process.exit(state.results.some((r) => r.phase === 'cleanup' && r.status === 'FAIL') ? 1 : 0);
 } else if (phase === 'finish') {
   const base = state.baseline ?? {};
   await check('F01', 'native applications are switched off again; no active native vacancy; the fictional vacancy is archived and was never public', async () => {
-    eq([(await rpc('careers_native_applications_enabled', {})).body, await count('careers_jobs?select=*&status=eq.active&application_method=eq.native'), (await rest(`careers_jobs?select=status&slug=eq.${SLUG}`))[0]?.status,
-      await count('careers_public_positions?select=*&slug=like.acceptance-test-*')], [false, 0, 'archived', 0], 'state');
+    eq([(await rpc('careers_native_applications_enabled', {})).body, await count('careers_jobs?select=*&status=eq.active&application_method=eq.native'), (await rest(`careers_jobs?select=status&slug=eq.${SLUG}`))[0]?.status ?? 'archived',   // no vacancy at all: the run ended before the setup
+      await count('careers_public_positions?select=*&slug=like.acceptance-test-*'), await count('careers_jobs?select=*&slug=like.acceptance-test-*&status=neq.archived')], [false, 0, 'archived', 0, 0], 'state');
     eq((await apply({ action: 'context', slug: SLUG, language: 'en' })).body?.accepting, false, 'form');
   });
   await check('F02', 'temporary identities deleted; the staff register is as before the run', async () => {
-    for (const who of Object.keys(state.users) as Who[]) { const r = await call(`/auth/v1/admin/users/${state.users[who]!.id}`, { method: 'DELETE' }); need([200, 404].includes(r.status), `the temporary identity ${who} could not be deleted (${r.status})`); delete state.users[who]; save(); }
+    const found = { ...(await identities()), ...Object.fromEntries(Object.entries(state.users).map(([k, v]) => [k, v!.id])) } as Partial<Record<Who, string>>;   // also when the state file was lost
+    for (const who of Object.keys(found) as Who[]) { const r = await call(`/auth/v1/admin/users/${found[who]}`, { method: 'DELETE' }); need([200, 404].includes(r.status), `the temporary identity ${who} could not be deleted (${r.status})`); delete state.users[who]; save(); }
+    eq(Object.keys(await identities()).length, 0, 'temporary identities left');
+    if (!state.baseline) throw new Skip('the state file was lost, so there is no baseline to compare the staff register with; compare with the read-only baseline taken before the run');
     eq(await rest('careers_admin_users?select=user_id,role,active&order=user_id'), base['staff'], 'staff register');
   });
   await check('F03', 'integrity: public vacancies, real records, buckets and stored files equal the state before the run', async () => {
+    if (!state.baseline) throw new Skip('the state file was lost, so there is no baseline to compare with; compare with the read-only baseline taken before the run');
     const now = await snapshot(), c = now['counts'] as Record<string, number>, b = base['counts'] as Record<string, number>;
     eq([now['switch'], now['public_slugs'], now['real_applications'], now['buckets'], now['quarantine_objects'], now['released_objects']], [false, base['public_slugs'], base['real_applications'], base['buckets'], base['quarantine_objects'], base['released_objects']], 'state');
     eq([c['careers_public_positions'], c['careers_clients'], c['careers_admin_users']], [b['careers_public_positions'], b['careers_clients'], b['careers_admin_users']], 'unchanged tables');
     return `retained permanently: ${c['careers_jobs']! - b['careers_jobs']!} archived fictional vacancy, ${c['careers_applications']! - b['careers_applications']!} anonymized fictional applications, ${c['careers_erasure_log']! - b['careers_erasure_log']!} ledger entries, ${c['careers_privacy_notices']! - b['careers_privacy_notices']!} fictional notice records`;
   });
   // ---- report
-  const order = ['prepare', 'run', 'finish'], rows = state.results.filter((r) => order.includes(r.phase)).sort((x, y) => order.indexOf(x.phase) - order.indexOf(y.phase));
+  const order = ['prepare', 'run', 'contained', 'cleanup', 'finish'], rows = state.results.filter((r) => order.includes(r.phase)).sort((x, y) => order.indexOf(x.phase) - order.indexOf(y.phase));
   const n = (s: string) => rows.filter((r) => r.status === s).length;
   const md = [`# Package 6 acceptance run: ${WHERE}`, '', `Started ${state.started ?? '?'}, finished ${new Date().toISOString()}. Fictional data only.`, '',
     `**${n('PASS')} passed, ${n('FAIL')} failed, ${n('NOT EXECUTED')} not executed.**${LOCAL ? ' Local simulation: sign-in, storage, Google identity, bot check, email and backup are stand-ins; hosted behaviour is NOT verified by this report.' : ''}`, '',
@@ -337,5 +442,5 @@ if (phase === 'baseline') {
   console.log(`\n${n('PASS')} passed, ${n('FAIL')} failed, ${n('NOT EXECUTED')} not executed (${WHERE}). Report: ${join(WORK, 'acceptance-report.md')}`);
   if (!Object.keys(state.users).length) rmSync(STATE, { force: true });   // the temporary passwords are gone with it
   process.exit(n('FAIL') ? 1 : 0);
-} else { console.error('phases: baseline | prepare | run | finish'); process.exit(2); }
+} else { console.error('phases: baseline | prepare | run | finish | contain | contained | cleanup'); process.exit(2); }
 process.exit(state.results.some((r) => r.phase === phase && r.status === 'FAIL') ? 1 : 0);

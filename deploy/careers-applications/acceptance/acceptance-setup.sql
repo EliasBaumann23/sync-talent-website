@@ -11,6 +11,7 @@ BEGIN;
 SET LOCAL lock_timeout = '5s';
 DO $$ DECLARE n int; BEGIN
  IF to_regprocedure('public.careers_guard_acceptance_job()') IS NULL THEN RAISE EXCEPTION 'Migration E is not installed'; END IF;
+ IF to_regprocedure('public.careers_guard_acceptance_window()') IS NULL THEN RAISE EXCEPTION 'Migration F is not installed: the acceptance window would not be closed to real vacancies'; END IF;
  IF public.careers_native_applications_enabled() THEN RAISE EXCEPTION 'Native applications are already switched on'; END IF;
  IF EXISTS (SELECT 1 FROM public.careers_jobs WHERE status = 'active' AND application_method = 'native') THEN RAISE EXCEPTION 'A native vacancy is already active'; END IF;
  IF EXISTS (SELECT 1 FROM public.careers_jobs WHERE slug = 'acceptance-test-run-1') THEN RAISE EXCEPTION 'The acceptance vacancy already exists'; END IF;
@@ -44,6 +45,18 @@ DO $$ BEGIN
  IF EXISTS (SELECT 1 FROM public.careers_public_positions WHERE left(slug,16) = 'acceptance-test-') THEN RAISE EXCEPTION 'The acceptance vacancy is public'; END IF;
  IF jsonb_array_length(public.careers_public_jobs('acceptance-test-run-1', 0, 10)) <> 0 THEN RAISE EXCEPTION 'The acceptance vacancy is returned by the public feed'; END IF;
  IF (SELECT count(*) FROM public.careers_jobs WHERE status = 'active' AND application_method = 'native') <> 1 THEN RAISE EXCEPTION 'Unexpected active native vacancies'; END IF;
+ -- The window is closed to real vacancies: proven here on a row that this transaction creates and removes again.
+ BEGIN
+  SET LOCAL ROLE service_role;
+  INSERT INTO public.careers_jobs(slug,title,function,employment_type,work_model,country,location_display,summary,about_opportunity,mandate,responsibilities,candidate_profile,opportunity_offers,client_visibility,public_company_description,application_method)
+   VALUES ('window-probe-not-a-vacancy','Probe','Quality Assurance','Full-time','Remote','Mexico','Probe','p','p','p','p','p','p','confidential','p','native');
+  UPDATE public.careers_jobs SET status = 'active' WHERE slug = 'window-probe-not-a-vacancy';
+  RAISE EXCEPTION 'WINDOW_OPEN';
+ EXCEPTION WHEN OTHERS THEN
+  RESET ROLE;
+  IF SQLERRM NOT LIKE '%while an acceptance-test vacancy is active%' THEN RAISE EXCEPTION 'A real native vacancy could be activated during the acceptance window (%)', SQLERRM; END IF;
+ END;
+ IF EXISTS (SELECT 1 FROM public.careers_jobs WHERE slug = 'window-probe-not-a-vacancy') THEN RAISE EXCEPTION 'The probe row was not rolled back'; END IF;
 END $$;
 COMMIT;
 SELECT 'acceptance setup complete' AS result, (SELECT string_agg(r.role||':'||u.email, ', ' ORDER BY u.email) FROM public.careers_admin_users r JOIN auth.users u ON u.id = r.user_id WHERE r.active) AS active_staff,

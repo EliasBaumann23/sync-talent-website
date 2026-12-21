@@ -2,6 +2,8 @@
 
 Nothing is signed up, activated or changed. Both remain **proposed and unapproved**. Sources are the providers' own pages, read today.
 
+**Update 21 Dec 2026, evening:** Elias reports both accounts created and configured (details in `deployment-register.md`). Not verified from here. The R2 lifecycle rules must stay limited to `db/` and `inventory/`: `cv/` and `erasure/` must never expire by rule. Acceptance emails to candidates go to Resend's test address `delivered+...@resend.dev`; Resend refuses invented domains.
+
 ## 1. Resend (email)
 
 | Point | Finding | Source |

@@ -115,6 +115,7 @@ const handler = async (req: Request): Promise<Response> => {
     }
     if (p === '/auth/v1/admin/users' && req.method === 'GET') return isService(req) ? json(200, { users: [...users.values()].map(userJson) }) : json(401, {});
     const del = /^\/auth\/v1\/admin\/users\/([0-9a-f-]{36})$/.exec(p);
+    if (del && req.method === 'PUT') { if (!isService(req)) return json(401, {}); const u0 = users.get(del[1]!); if (!u0) return json(404, {}); const b0 = (await req.json()) as { password?: string }; if (typeof b0.password === 'string') u0.password = b0.password; return json(200, userJson(u0)); }
     if (del && req.method === 'DELETE') {
       if (!isService(req)) return json(401, {});
       try { psql(`delete from auth.users where id='${del[1]}'`); } catch { return json(409, { msg: 'still referenced' }); }

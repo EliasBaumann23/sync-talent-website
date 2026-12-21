@@ -7,8 +7,11 @@
 # never overwritten; the earlier backup atlas-supabase-backup-before-rev3 is not touched). It reads NO secret and sets
 # exactly one setting, the PUBLIC Turnstile site key of the careers widget (it is sent to every browser that opens the
 # form; the Turnstile secret, the hostname list and every other setting are left exactly as they are). After the
-# deployment it downloads the four functions again and compares every file with the reviewed package (-VerifyOnly
-# runs that comparison alone). Every changing command carries --yes.
+# deployment it downloads the four functions again and compares them with the reviewed package in both directions:
+# every file a function needs (its folder and every module it imports, directly or indirectly) must be deployed and
+# identical, and nothing else may be deployed. A failed, empty or partial download fails the comparison.
+# -VerifyOnly runs that comparison alone. -Rollback reports success only after it has confirmed that careers-staff is
+# gone and that the three restored functions equal the saved ones. Every changing command carries --yes.
 # Safe to run again after a failure.
 param([switch]$Rollback, [switch]$VerifyOnly)
 $ErrorActionPreference = 'Stop'
@@ -23,41 +26,85 @@ function Config([string]$Dir, [string[]]$Names) {
   Set-Content -Path (Join-Path $Dir 'supabase\config.toml') -Value $c -Encoding ascii
 }
 
-# Downloads the deployed functions and compares every file, byte for byte (line endings ignored), with the package.
-function Compare-Deployed([string]$Source) {
-  $Check = Join-Path $env:TEMP ("atlas-supabase-verify-" + [Guid]::NewGuid().ToString('N'))
-  New-Item -ItemType Directory -Path (Join-Path $Check 'supabase') | Out-Null
-  $Bad = @(); $Count = 0
-  Push-Location $Check
-  try {
-    foreach ($f in $Functions) {
-      if (-not (Soft @('functions', 'download', $f, '--project-ref', $Ref))) { $Bad += "$f (download failed)"; continue }
-      $Root = Join-Path $Check 'supabase\functions'
-      $Deployed = @(Get-ChildItem -Recurse -File (Join-Path $Root $f)) + @(Get-ChildItem -Recurse -File (Join-Path $Root '_shared') -ErrorAction SilentlyContinue)
-      foreach ($file in $Deployed) {
-        $rel = $file.FullName.Substring($Root.Length + 1); $mine = Join-Path $Source $rel; $Count += 1
-        if (-not (Test-Path $mine)) { $Bad += "$rel (not in the package)"; continue }
-        $a = (Get-Content -Raw $file.FullName) -replace "`r", ''; $b = (Get-Content -Raw $mine) -replace "`r", ''
-        if ($a -cne $b) { $Bad += "$rel (differs)" }
-      }
-      # every file the function imports from the package must be deployed too
-      foreach ($file in @(Get-ChildItem -Recurse -File (Join-Path $Source $f))) { $rel = $file.FullName.Substring($Source.Length + 1); if (-not (Test-Path (Join-Path $Root $rel))) { $Bad += "$rel (missing in the deployment)" } }
-      Remove-Item -Recurse -Force (Join-Path $Root '_shared') -ErrorAction SilentlyContinue
+# The files a function consists of: everything in its own folder plus every module reached from there through
+# relative imports, followed to the end (a shared module that imports another shared module included).
+function Get-Required([string]$Root, [string]$Name) {
+  $seen = @{}; $queue = [System.Collections.Queue]::new()
+  foreach ($file in @(Get-ChildItem -Recurse -File (Join-Path $Root $Name))) { $queue.Enqueue($file.FullName) }
+  if ($queue.Count -eq 0 -or -not (Test-Path (Join-Path $Root "$Name\index.ts"))) { throw "$Name has no index.ts in $Root" }
+  while ($queue.Count -gt 0) {
+    $file = [System.IO.Path]::GetFullPath($queue.Dequeue()); if ($seen.ContainsKey($file)) { continue }
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "$Name imports a file that does not exist: $file" }
+    $seen[$file] = $true
+    if ($file -notmatch '\.(ts|tsx|js|mjs)$') { continue }
+    foreach ($m in [regex]::Matches((Get-Content -Raw -LiteralPath $file), '(?:\bfrom\s*|\bimport\s*\(?\s*)[''"](\.{1,2}/[^''"]+)[''"]')) {
+      $queue.Enqueue((Join-Path (Split-Path $file) $m.Groups[1].Value))
     }
-  } finally { Pop-Location; Remove-Item -Recurse -Force $Check }
-  if ($Bad.Count -gt 0) { Write-Host "`nSOURCE COMPARISON FAILED:"; $Bad | Sort-Object -Unique | ForEach-Object { Write-Host "  $_" }; throw "The deployed functions are not the reviewed package." }
-  Write-Host "`nSOURCE COMPARISON PASSED: $Count deployed files equal the reviewed package (four functions)."
+  }
+  $base = [System.IO.Path]::GetFullPath($Root).TrimEnd('\', '/')
+  return @($seen.Keys | ForEach-Object { $_.Substring($base.Length + 1).Replace('\', '/') } | Sort-Object)
+}
+function Same([string]$A, [string]$B) { return ((Get-Content -Raw -LiteralPath $A) -replace "`r", '') -ceq ((Get-Content -Raw -LiteralPath $B) -replace "`r", '') }
+
+# Downloads each deployed function into its own empty folder and compares it with $Root in BOTH directions:
+#   every required file (the function's folder and every module it imports, directly or indirectly) must be deployed
+#   and identical (line endings ignored), and the deployment must contain no file that is not required.
+# A failed, empty or partial download, a missing, changed or unexpected file: each one fails the verification.
+# Returns the list of problems (empty = verified) and prints nothing a reader could mistake for success.
+function Compare-Deployed([string]$Root, [string[]]$Names) {
+  $Bad = @(); $script:Compared = 0
+  foreach ($f in $Names) {
+    $Required = @(Get-Required $Root $f)
+    $Check = Join-Path $env:TEMP ("atlas-supabase-verify-" + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path (Join-Path $Check 'supabase') | Out-Null
+    Push-Location $Check
+    try {
+      if (-not (Soft @('functions', 'download', $f, '--project-ref', $Ref))) { $Bad += "$f (download failed)"; continue }
+      $Down = Join-Path $Check 'supabase\functions'
+      $Deployed = @(); if (Test-Path $Down) { $Deployed = @(Get-ChildItem -Recurse -File $Down | ForEach-Object { $_.FullName.Substring($Down.Length + 1).Replace('\', '/') }) }
+      if ($Deployed.Count -eq 0) { $Bad += "$f (the download is empty)"; continue }
+      foreach ($rel in $Required) {
+        if ($Deployed -cnotcontains $rel) { $Bad += "$f : $rel (required, missing in the deployment)"; continue }
+        if (-not (Same (Join-Path $Down $rel) (Join-Path $Root $rel))) { $Bad += "$f : $rel (differs)"; continue }
+        $script:Compared += 1
+      }
+      foreach ($rel in $Deployed) { if ($Required -cnotcontains $rel) { $Bad += "$f : $rel (deployed, but not part of the reviewed function)" } }
+    } finally { Pop-Location; Remove-Item -Recurse -Force $Check }
+  }
+  return @($Bad | Sort-Object -Unique)
+}
+function Assert-Deployed([string]$Root, [string[]]$Names, [string]$What) {
+  $Bad = @(Compare-Deployed $Root $Names)
+  $Expected = 0; foreach ($f in $Names) { $Expected += @(Get-Required $Root $f).Count }
+  if ($Bad.Count -gt 0 -or $script:Compared -ne $Expected -or $Expected -eq 0) {
+    Write-Host "`nSOURCE COMPARISON FAILED ($What):"; $Bad | ForEach-Object { Write-Host "  $_" }
+    throw "The deployed functions are not $What ($script:Compared of $Expected required files verified)."
+  }
+  Write-Host "`nSOURCE COMPARISON PASSED: all $Expected required files of $($Names.Count) functions are deployed and equal $What; nothing else is deployed."
 }
 $Backup = Join-Path $env:USERPROFILE 'atlas-supabase-backup-before-package5'
 $Marker = Join-Path $Backup 'BACKUP-COMPLETE.txt'
 
 if ($Rollback) {
   if (-not (Test-Path $Marker)) { throw "No complete backup at $Backup. Nothing was changed. Redeploy revision 3.3 from its reviewed package instead." }
-  # The staff endpoint did not exist before Package 5: removing it closes CV download and erasure (fail closed).
-  if (-not (Soft @('functions', 'delete', 'careers-staff', '--project-ref', $Ref, '--yes'))) { Write-Host "NOTE: careers-staff was not deleted (already absent?)." }
+  $Saved = Join-Path $Backup 'supabase\functions'
+  foreach ($f in $Earlier) { [void](Get-Required $Saved $f) }   # the backup itself must be complete before anything is touched
+  $Problems = @()
+  # 1. The staff endpoint did not exist before Package 5: removing it closes CV download and erasure (fail closed).
+  [void](Soft @('functions', 'delete', 'careers-staff', '--project-ref', $Ref, '--yes'))
+  # 2. The three earlier functions. One failure does not stop the others: as much as possible is restored, and the failure is reported.
   Push-Location $Backup
-  try { foreach ($f in @('careers-scanner', 'careers-housekeeping', 'careers-apply')) { Run @('functions', 'deploy', $f, '--project-ref', $Ref, '--no-verify-jwt', '--yes') }; Run @('functions', 'list', '--project-ref', $Ref) } finally { Pop-Location }
-  Write-Host "`nRolled back: the three functions are the versions saved before Package 5; careers-staff is removed. No setting was changed."
+  try { foreach ($f in $Earlier) { if (-not (Soft @('functions', 'deploy', $f, '--project-ref', $Ref, '--no-verify-jwt', '--yes'))) { $Problems += "$f was NOT redeployed" } } } finally { Pop-Location }
+  # 3. Proof, not assumption: careers-staff must be absent from the list, and each restored function must equal the backup.
+  $List = (& npx.cmd --yes supabase functions list --project-ref $Ref 2>&1 | Out-String); $ListOk = ($LASTEXITCODE -eq 0); Write-Host $List
+  if (-not $ListOk) { $Problems += 'the list of deployed functions could not be read, so the removal of careers-staff is not confirmed' }
+  elseif ($List -match 'careers-staff') { $Problems += 'careers-staff is STILL DEPLOYED (the delete failed)' }
+  $Problems += @(Compare-Deployed $Saved $Earlier)
+  if ($Problems.Count -gt 0) {
+    Write-Host "`nROLLBACK INCOMPLETE. Do not treat the project as rolled back:"; $Problems | Sort-Object -Unique | ForEach-Object { Write-Host "  $_" }
+    throw "Rollback incomplete: $($Problems.Count) problem(s). Run the same command again; if it fails again, tell Lovable the lines above."
+  }
+  Write-Host "`nRolled back and verified: the three functions equal the versions saved before Package 5; careers-staff is removed. No setting was changed."
   Write-Host "Settings added for Package 5 (email, backup, verification site key) are simply unused by the earlier functions."
   exit 0
 }
@@ -65,7 +112,8 @@ if ($Rollback) {
 $Package = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $Source = Join-Path $Package 'staged-supabase\staged-functions'
 foreach ($f in $Functions + '_shared') { if (-not (Test-Path (Join-Path $Source $f))) { throw "Not found in the package: $f" } }
-if ($VerifyOnly) { Compare-Deployed $Source; exit 0 }
+foreach ($f in $Functions) { [void](Get-Required $Source $f) }   # the package must be complete (every imported module present) before anything is deployed
+if ($VerifyOnly) { Assert-Deployed $Source $Functions 'the reviewed package'; exit 0 }
 $Work = Join-Path $env:TEMP ("atlas-supabase-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path (Join-Path $Work 'supabase\functions') | Out-Null
 foreach ($f in $Functions + '_shared') { Copy-Item -Recurse (Join-Path $Source $f) (Join-Path $Work "supabase\functions\$f") }
@@ -99,5 +147,5 @@ try {
   Write-Host "`nSetting NAMES present in the project (values are never shown):"
   Run @('secrets', 'list', '--project-ref', $Ref)
 } finally { Pop-Location; Remove-Item -Recurse -Force $Work }
-Compare-Deployed $Source
+Assert-Deployed $Source $Functions 'the reviewed package'
 Write-Host "`nDeployed and verified. Tell Lovable: 'Package 5 functions deployed'. Lovable then runs backend-verify-package5.sh."

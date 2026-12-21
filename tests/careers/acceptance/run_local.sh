@@ -2,6 +2,8 @@
 # Runs the COMPLETE Package 6 acceptance sequence against the local simulation (never the hosted project):
 # local database with all migrations + D + E, PostgREST, the staged functions, the real scanner worker, a real browser
 # on the local dev server. Order is exactly the hosted order: prepare -> setup.sql -> run -> teardown.sql -> finish.
+# With a scenario name as first argument it runs an INTERRUPTION test instead (see run_interruptions.sh): the run is
+# cut at one point, the emergency stop is executed, containment is verified, and the documented clean-up is completed.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; REPO="$HERE/../../.."; D=/tmp/careers-sql; ACC="$REPO/deploy/careers-applications/acceptance"
 SECRET='local-test-secret-not-used-anywhere-else-0123456789'; W=${SCANNER_TEST_DIR:-/tmp/scanwork}; WORK=${ACCEPTANCE_DIR:-/tmp/atlas-acceptance-local}
@@ -28,11 +30,55 @@ export ACC_HOST_MAP="whshftshatlasonqjsxe.supabase.co=127.0.0.1:3997" ACC_STUB_V
 # The local sign-in stand-in keeps e-mail addresses in memory; the setup script reads them from auth.users like on hosted.
 sync_emails() { curl -sf -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" http://127.0.0.1:3998/auth/v1/admin/users | python3 -c 'import json,sys
 for u in json.load(sys.stdin)["users"]: print("update auth.users set email=%s where id=%s;" % (repr(u["email"]), repr(u["id"])))' | $P >/dev/null; }
-cd "$ACC"; RC=0
-bun acceptance.ts prepare || RC=1
-sync_emails; echo "--- acceptance-setup.sql"; $P -f acceptance-setup.sql || RC=1
-bun acceptance.ts run || RC=1
-echo "--- acceptance-teardown.sql"; $P -f acceptance-teardown.sql || RC=1
-bun acceptance.ts finish || RC=1
+cd "$ACC"; RC=0; SC="${1:-}"
+PA="psql -h $D -p 5499 -U postgres -Atq"
+state() { $PA -c "select concat_ws(' ', 'switch='||public.careers_native_applications_enabled(), 'open='||(select count(*) from public.careers_jobs where left(slug,16)='acceptance-test-' and status in ('active','on_hold')), 'tempstaff='||(select count(*) from public.careers_admin_users r join auth.users u on u.id=r.user_id where r.active and u.email like 'atlas-acceptance-%'), 'fictional_live='||(select count(*) from public.careers_applications a join public.careers_jobs j on j.id=a.job_id where left(j.slug,16)='acceptance-test-' and a.anonymized_at is null), 'switchtext='||(select md5(prosrc) from pg_proc where proname='careers_native_applications_enabled'))"; }
+if [ -z "$SC" ]; then
+  bun acceptance.ts prepare || RC=1
+  sync_emails; echo "--- acceptance-setup.sql"; $P -f acceptance-setup.sql || RC=1
+  bun acceptance.ts run || RC=1
+  echo "--- acceptance-teardown.sql"; $P -f acceptance-teardown.sql || RC=1
+  bun acceptance.ts finish || RC=1
+else
+  # ---- interruption scenario: <name> = <phase>:<check id>:<kill|fail>[:option]
+  IFS=: read -r PH ID MODE OPT <<<"$SC"; ok() { if eval "$2"; then echo "OK    $1"; else echo "WRONG $1"; RC=1; fi; }
+  OFF=$(printf '\n SELECT false\n' | md5sum | cut -d' ' -f1)
+  if [ "$PH" = prepare ]; then ACCEPTANCE_ABORT_AFTER=$ID ACCEPTANCE_ABORT_MODE=$MODE bun acceptance.ts prepare; A=$?
+  else bun acceptance.ts prepare >/dev/null || RC=1; sync_emails; $P -f acceptance-setup.sql >/dev/null || RC=1
+    ACCEPTANCE_ABORT_AFTER=$ID ACCEPTANCE_ABORT_MODE=$MODE bun acceptance.ts run | grep -E "SIMULATED|RUN STOPPED|CONTAINMENT|STILL SWITCHED|FAIL "; A=${PIPESTATUS[0]}; fi
+  ok "the run ended abnormally at $ID (exit $A)" '[ "$A" != 0 ]'
+  sync_emails; BEFORE="$(state)"; echo "state after the interruption: $BEFORE"
+  if [ "$PH" != prepare ]; then ok "exposure before the stop: native applications still switched on" 'echo "$BEFORE" | grep -q "switch=true"'; fi
+  if [ "$MODE" = fail ]; then ok "the script contained by itself: vacancy closed, temporary staff deactivated" 'echo "$BEFORE" | grep -q "open=0 tempstaff=0"'; fi
+  [ "$OPT" = nostate ] && rm -f "$WORK/state.json" && echo "(state file deleted: passwords and baseline lost)"
+  if [ "$OPT" = teardownfirst ]; then
+    echo "--- acceptance-teardown.sql run too early (fictional applications not erased)"; OUT=$($P -f acceptance-teardown.sql 2>&1); ok "teardown part 2 refused" 'echo "$OUT" | grep -q "not anonymized yet\|not deleted yet"'
+    ok "teardown part 1 contained all the same" 'state | grep -q "switch=false open=0 tempstaff=0"'
+  fi
+  if [ "$OPT" = blocked ]; then   # a step of the stop cannot finish: another session holds the vacancy row
+    ( $PA -c "begin; select 1 from public.careers_jobs where slug='acceptance-test-run-1' for update; select pg_sleep(14); commit" >/dev/null 2>&1 & )
+    sleep 1; OUT=$($P -f acceptance-emergency-stop.sql 2>&1); ok "stop with a blocked step: reported NOT CONTAINED, with a warning" 'echo "$OUT" | grep -q "NOT CONTAINED" && echo "$OUT" | grep -q "step 2"'
+    ok "stop with a blocked step: native applications are off all the same" 'state | grep -q "switch=false"'
+    X=$(bun acceptance.ts contained 2>&1); ok "nothing can be submitted although the vacancy row is still open" 'echo "$X" | grep -q "PASS   X02"'
+    sleep 14
+  fi
+  echo "--- acceptance-emergency-stop.sql"; R1=$($P -f acceptance-emergency-stop.sql 2>&1 | tail -n 1); R2=$($P -f acceptance-emergency-stop.sql 2>&1 | tail -n 1)
+  ok "emergency stop: CONTAINED ($R1)" 'echo "$R1" | grep -q "^CONTAINED|f|0|0|0|"'; ok "emergency stop repeated: same result" '[ "$R1" = "$R2" ]'
+  ok "switch function text is the Migration B text, byte for byte" 'state | grep -q "switchtext=$OFF"'
+  bun acceptance.ts contained || RC=1
+  ok "the real Admin registration is untouched" '[ "$($PA -c "select active from public.careers_admin_users where user_id='"'"'99999999-9999-4999-8999-999999999999'"'"'")" = t ]'
+  # ---- documented clean-up
+  if [ "$($PA -c "select count(*) from public.careers_admin_users r join auth.users u on u.id=r.user_id where u.email='atlas-acceptance-admin@example.invalid'")" = 1 ]; then
+    echo "--- acceptance-recover.sql"; $P -f acceptance-recover.sql >/dev/null || RC=1
+    ok "after recover: only the temporary Admin is active again; switch still off" 'state | grep -q "switch=false open=0 tempstaff=1"'
+    bun acceptance.ts cleanup || RC=1
+  fi
+  echo "--- acceptance-teardown.sql"; $P -f acceptance-teardown.sql >/dev/null || RC=1
+  bun acceptance.ts finish || RC=1
+  END="$(state)"; ok "final state: $END" 'echo "$END" | grep -q "switch=false open=0 tempstaff=0 fictional_live=0 switchtext=$OFF"'
+  ok "no temporary registration or identity left; fictional vacancy archived or never created" '[ "$($PA -c "select concat_ws(chr(124), (select count(*) from public.careers_admin_users), (select count(*) from auth.users), (select count(*) from public.careers_jobs where left(slug,16)='"'"'acceptance-test-'"'"' and status <> '"'"'archived'"'"'), (select count(*) from public.careers_public_positions))")" = "1|1|0|0" ]'
+  ok "no file left in either bucket" '[ "$(curl -sf http://127.0.0.1:3998/__local/state | python3 -c "import json,sys; print(len(json.load(sys.stdin)[\"objects\"]))")" = 0 ]'
+  echo "SCENARIO $SC: $([ $RC = 0 ] && echo PASSED || echo FAILED)"
+fi
 echo "--- local stand-ins: $(curl -sf http://127.0.0.1:3998/__local/state | python3 -c 'import json,sys; s=json.load(sys.stdin); print("stored files", len(s["objects"]), "| emails handed to the stand-in", len(s["sent"]), "| backup objects", len(s["backup"]), "| real worker", s["worker"])')"
 exit $RC

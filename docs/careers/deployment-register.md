@@ -63,3 +63,9 @@ not been exercised (NV).
 ## Package 5 and 6 (21 Dec 2026): nothing deployed
 
 Prepared, not deployed: functions `careers-apply`, `careers-housekeeping`, `careers-scanner` (new revisions) and `careers-staff` (new); scanner container (worker change); Migration E; setting `CAREERS_TURNSTILE_SITE_KEY`. Hosted state read today (read-only): 1 vacancy, 2 history rows, 0 public vacancies, 1 staff member, 0 applications, both buckets private and empty, native switch off.
+
+## Owner-side configuration confirmed by Elias (21 Dec 2026); verified by Lovable: nothing
+
+Reported, not verified from here, no secret value seen: Resend (domain `mail.sync-talent.io` verified, sending-only key restricted to it, TLS enforced, tracking off, sender `SYNC TALENT Careers <notifications@mail.sync-talent.io>`, reply-to and team recipient `careers@sync-talent.io`, five Supabase settings); Cloudflare R2 (bucket `synctalent-careers-backup`, United States, Standard, private, lifecycle 36 days on `db/` and `inventory/`, token limited to object read and write on this bucket, 256-bit backup key held by Elias, five Supabase settings, USD 5 budget alert); Google Workspace collaborative inbox `careers@sync-talent.io` (second-user check outstanding). Privacy Notice: drafts exist, not supplied, not approved, not published.
+
+Still not deployed after the final review cycle: the four functions (new revisions incl. the corrections), the scanner container change, Migrations E and F. Hosted state read today (read-only): 1 vacancy, 0 applications, switch off, Migrations E and F not installed, the backend role reads all 16 exported tables.

@@ -124,3 +124,14 @@ USD 0; nothing provisioned or activated. Facts re-read today from the providers 
 | Cloudflare R2 | proposed, unapproved | 10 GB, 1 million write-type and 10 million read-type operations a month (read 12 Dec) | USD 0.0185 per GB-month from 1 Jan 2027 | USD 0 (about 0.05 / 0.25 / 0.5 GB) |
 
 Not verified: whether Resend Free needs a payment method; R2 needs one (read 12 Dec). The acceptance run adds no Cloud Scheduler job (one temporary job, deleted) and no other resource.
+
+## Package 5 final review (21 Dec 2026)
+
+USD 0 for this cycle; nothing provisioned by Lovable. Elias activated two accounts himself:
+
+| Service | Status | Billing | Expected | Guard |
+| --- | --- | --- | --- | --- |
+| Resend | account active, domain verified (owner-reported) | free plan: 3,000 emails a month, 100 a day | USD 0 | first paid step USD 20 a month, only by a deliberate plan change |
+| Cloudflare R2 | active, usage-based conditions accepted (owner-reported) | 10 GB and 1 million write-type operations a month free (read 12 Dec) | USD 0 (about 0.5 GB at 1,000 applications a month) | USD 5 budget alert (owner-reported) |
+
+The erasure records added in this cycle are a few hundred bytes each and need two write-type operations per erasure; they do not change the estimate. The acceptance run sends about 10 test emails and stores a few small objects. A hosted recovery drill needs a second Supabase project (free plan allows two active projects per organization by list, not verified for this account); no cost is proposed.
