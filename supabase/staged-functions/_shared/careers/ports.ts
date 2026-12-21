@@ -4,12 +4,18 @@ export interface Db {
   rpc<T = unknown>(fn: string, args: Record<string, unknown>): Promise<T>;                       // throws on any error
   select<T = Record<string, unknown>>(table: string, query: string): Promise<T[]>;               // PostgREST query string
   update(table: string, query: string, patch: Record<string, unknown>): Promise<number>;         // rows changed
+  insert<T = Record<string, unknown>>(table: string, rows: Record<string, unknown> | Record<string, unknown>[], onConflict?: string): Promise<T[]>;   // onConflict: columns of a unique key; existing rows are left as they are
 }
 export interface Store {
   signUpload(bucket: string, path: string): Promise<{ url: string; token: string }>;             // one object, no overwrite
   download(bucket: string, path: string, maxBytes: number): Promise<Uint8Array | null>;          // null: missing or too large
   put(bucket: string, path: string, bytes: Uint8Array): Promise<void>;                           // refuses to overwrite
   remove(bucket: string, paths: string[]): Promise<void>;                                         // missing objects are not an error
+}
+/** Storage as the maintenance and erasure code needs it: it must be able to tell "absent" from "could not be asked". */
+export interface FileStore extends Store {
+  exists(bucket: string, path: string): Promise<boolean>;                                         // throws when storage cannot answer
+  list(bucket: string, prefix: string): Promise<string[]>;                                        // names directly under the prefix ('' = top level); throws when storage cannot answer
 }
 export type BotResult = { ok: true } | { ok: false; reason: 'invalid' | 'unavailable' };
 export type Log = (event: string, fields?: Record<string, string | number | boolean | null>) => void;
@@ -27,6 +33,10 @@ export function restDb(baseUrl: string, serviceKey: string, fetchFn: typeof fetc
     async update(table, query, patch) {
       const rows = await (await call(`/${table}?${query}`, { method: 'PATCH', body: JSON.stringify(patch), headers: { Prefer: 'return=representation' } })).json();
       return Array.isArray(rows) ? rows.length : 0;
+    },
+    async insert(table, rows, onConflict) {
+      const out = await (await call(`/${table}${onConflict ? `?on_conflict=${onConflict}` : ''}`, { method: 'POST', body: JSON.stringify(rows), headers: { Prefer: `return=representation${onConflict ? ',resolution=ignore-duplicates' : ''}` } })).json();
+      return Array.isArray(out) ? out : [];
     },
   };
 }

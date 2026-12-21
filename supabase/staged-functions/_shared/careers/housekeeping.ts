@@ -14,16 +14,24 @@ export const FUNCTION_BUDGET_MS = 135_000;
 // more. The database counts every attempt against the caps for the same 135 minutes (careers_upload_intent_open).
 export const ABANDONED_AFTER_MINUTES = 135;
 
-async function run(d: HouseDeps, job: string, lockSeconds: number, work: (alive: () => Promise<boolean>) => Promise<{ processed: number; failed: number }>) {
+export interface RunDeps { db: Db; log: Log; nowMs(): number; startedMs?: number }
+export interface RunResult { ran: boolean; processed: number; failed: number; [extra: string]: unknown }
+/** One locked, bounded run of a named process. `alive()` is asked before every item: it is false once the deadline has
+ *  passed or the run no longer owns its lock. A run that lost its lock is never recorded as succeeded. */
+export async function lockedRun(d: RunDeps, job: string, lockSeconds: number, work: (alive: () => Promise<boolean>) => Promise<{ processed: number; failed: number; [extra: string]: unknown }>): Promise<RunResult> {
   const id = await d.db.rpc<string | null>('careers_job_start', { p_job: job, p_max_runtime: `${lockSeconds} seconds` });
   if (!id) return { ran: false, processed: 0, failed: 0 };   // another run is active
   const deadline = Math.min(d.nowMs() + (lockSeconds - 15) * 1000, (d.startedMs ?? d.nowMs()) + FUNCTION_BUDGET_MS);
-  const alive = async () => d.nowMs() < deadline && (await d.db.select('careers_job_runs', `select=id&id=eq.${id}&finished_at=is.null&lock_expires_at=gt.now`)).length === 1;
-  let result = { processed: 0, failed: 0 }, ok = true;
+  const owned = async () => (await d.db.select('careers_job_runs', `select=id&id=eq.${id}&finished_at=is.null&lock_expires_at=gt.now`)).length === 1;
+  const alive = async () => d.nowMs() < deadline && (await owned());
+  let result: { processed: number; failed: number; [extra: string]: unknown } = { processed: 0, failed: 0 }, ok = true;
   try { result = await work(alive); } catch { ok = false; d.log('housekeeping_error', { job }); }
-  await d.db.rpc('careers_job_finish', { p_run: id, p_succeeded: ok && result.failed === 0, p_processed: result.processed, p_failed: result.failed, p_error_code: ok ? null : 'run_error' });
+  let held = false; try { held = await owned(); } catch { /* recorded as lost */ }
+  if (!held) d.log('housekeeping_lock_lost', { job });
+  await d.db.rpc('careers_job_finish', { p_run: id, p_succeeded: held && ok && result.failed === 0, p_processed: result.processed, p_failed: result.failed, p_error_code: !held ? 'lock_lost' : ok ? null : 'run_error' });
   return { ran: true, ...result };
 }
+const run = lockedRun;
 
 export function cleanupAbandonedUploads(d: HouseDeps, batch = 50) {
   return run(d, 'upload_cleanup', 120, async (alive) => {
