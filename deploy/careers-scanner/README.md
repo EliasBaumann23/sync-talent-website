@@ -1,6 +1,6 @@
 # Atlas Careers Scanner: deployment, qualification, rollback
 
-NOT EXECUTED. Run only after the consolidated deployment plan is approved. Design: `REVISION-3.md` (package) or
+Approved for execution on 21 December 2026 (Stage 4.2B Revision 3.1 hosted deployment authorization). Design: `REVISION-3.md` (package) or
 `docs/careers/scanner-revision-3.md` (repository).
 
 ## Owner steps (three, about 20 minutes, most of it waiting)
@@ -8,7 +8,7 @@ NOT EXECUTED. Run only after the consolidated deployment plan is approved. Desig
 1. **Google Cloud Shell** (console.cloud.google.com, the `>_` button; signed in with the sync-talent.io account).
    Upload the package zip (three-dot menu, Upload), then:
    ```bash
-   unzip -q careers-scanner-stage-4.2b-rev3.1.zip && cd careers-scanner-stage-4.2b-rev3.1/deploy/careers-scanner
+   unzip -q careers-scanner-stage-4.2b-rev3.2.zip && cd careers-scanner-stage-4.2b-rev3.2/deploy/careers-scanner
    bash gcp-preflight.sh        # read-only; send the output if anything says FAIL
    bash gcp-deploy.sh           # asks for the project ID once; prints the next command
    ```
@@ -23,5 +23,13 @@ The Scheduler job stays paused throughout; resuming it is the later activation d
 
 ## Rollback
 
-`bash gcp-rollback.sh pause | block | previous | delete` and `supabase-deploy.ps1 -Rollback`. Any one of: pausing the
-job, removing the invoker binding, or removing the Supabase settings stops all processing; CVs then stay in quarantine.
+- **Supabase:** `supabase-deploy.ps1` first saves the functions deployed at that moment to
+  `%USERPROFILE%\atlas-supabase-backup-before-rev3`. `supabase-deploy.ps1 -Rollback` removes the two scanner settings and
+  the `careers-scanner` function, then redeploys the saved `careers-apply` and `careers-housekeeping`. The five secrets of
+  Stage 4.2A are never changed. Redeploying a downloaded copy is NOT VERIFIED until it has been done once; the fallback is
+  the reviewed package of the earlier revision.
+- **Google Cloud:** `bash gcp-rollback.sh pause | block | previous | delete`. `pause` only stops runs: the service, the
+  image and the build source stay and image storage can still be billed. Only `delete` removes the resources; enabled
+  APIs stay enabled (no charge by themselves). Neither level is a guarantee of zero cost while the project exists.
+- Any one of pausing the job, removing the invoker binding or removing the Supabase settings stops all processing; CVs
+  then stay in quarantine.

@@ -21,7 +21,9 @@ def check(name, ok, detail=''): results.append(ok); print(('PASS  ' if ok else '
 
 
 def api(method, url, body=None, content='application/json'):
-    req = urllib.request.Request(BASE + url, data=body, method=method, headers={'Authorization': f'Bearer {KEY}', 'apikey': KEY, 'Content-Type': content})
+    headers = {'Authorization': f'Bearer {KEY}', 'apikey': KEY}
+    if body is not None: headers['Content-Type'] = content   # the storage service refuses a JSON content type without a body
+    req = urllib.request.Request(BASE + url, data=body, method=method, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=30) as r: return r.status, r.read()
     except urllib.error.HTTPError as e: return e.code, b''
@@ -48,8 +50,9 @@ try:
     other = link.replace(path, f'{uuid.uuid4()}/{uuid.uuid4()}'); i = len(link) - 20; altered = link[:i] + ('A' if link[i] != 'A' else 'B') + link[i + 1:]
     check('the link opens nothing else: another object, the staff bucket, an altered token', all(status(u) >= 400 for u in (other, link.replace(BUCKET, 'careers-cv'), altered)))
     check('without the link the object is not readable', status(f'{BASE}/storage/v1/object/{BUCKET}/{path}') >= 400 and status(f'{BASE}/storage/v1/object/public/{BUCKET}/{path}') >= 400)
-    time.sleep(max(0, 125 - (time.time() - t0))); check('the link has stopped working after 120 seconds', status(link) >= 400)
+    time.sleep(max(0, 125 - (time.time() - t0))) if os.environ.get("LINK_EXPIRY", "1") == "1" else None
+    if os.environ.get('LINK_EXPIRY', '1') == '1': check('the link has stopped working after 120 seconds', status(link) >= 400)
 finally:
-    api('DELETE', f'/storage/v1/object/{BUCKET}/{path}'); left = listed()
+    s, _ = api('DELETE', f'/storage/v1/object/{BUCKET}/{path}'); check('the temporary object was deleted', s == 200, s); left = listed()
     check('the temporary object is removed and the bucket is empty again', left == [], f'{len(left)} object(s) left: remove {path}')
 sys.exit(0 if all(results) else 1)

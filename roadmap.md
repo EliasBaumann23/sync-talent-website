@@ -78,3 +78,9 @@
 - [ ] Waiting for Elias: review of revision 3; authorization for Google Cloud setup (APIs, three identities, build, deploy), for deploying the three Edge Functions, and for the hosted verification list (section 8). Real Google authentication, container build and hosted timings NOT VERIFIED.
 - [x] Stage 4.2B revision 3.1 (21 Dec 2026), local only: final technical review (8 corrections, docs/careers/scanner-revision-3.md section 9), hosted qualification mode, deployment/qualification/rollback scripts in deploy/careers-scanner/. Hosted read-only baseline confirmed (Migration D rev 1, 0 documents, 0 objects, switch off).
 - [ ] Waiting for Elias: the consolidated authorization for the hosted deployment phase (Google Cloud resources, three Edge Functions, qualification incl. one temporary storage object). Scheduler stays paused; activation is a later decision.
+
+## Stage 4.2B hosted deployment (authorized 21 Dec 2026)
+- [x] Package `careers-scanner-stage-4.2b-rev3.2.zip` (scripts only: Supabase backup and restore, storage check cleanup).
+- [x] Lovable side before deployment: storage link check, endpoint checks, database and storage baseline.
+- [ ] Owner: Cloud Shell `gcp-preflight.sh` + `gcp-deploy.sh`; PowerShell `supabase-deploy.ps1`; Cloud Shell `gcp-qualify.sh`. Waits on the owner's signed-in sessions.
+- [ ] Lovable after the owner's output: `backend-verify.sh`, baseline again, consolidated acceptance report, cost register.
