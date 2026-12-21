@@ -2,13 +2,13 @@
 // erase an application. Every request needs the staff member's own session; nothing here is public.
 import { staffOfSession } from '../_shared/careers/session.ts';
 import { handleStaff, type StaffDeps } from '../_shared/careers/staff.ts';
-import { backup, backupCopies, db, defaults, env, list, log, serviceKey, store, url } from '../_shared/careers/runtime.ts';
+import { backup, backupCopies, backupKey, db, defaults, env, erasureRecords, list, log, serviceKey, store, url } from '../_shared/careers/runtime.ts';
 
 const publicKey = env('SUPABASE_ANON_KEY');   // provided by the platform; identifies the project, grants nothing by itself
 const origins = list('CAREERS_ALLOWED_ORIGINS');
 const call = (path: string, session: string, init: RequestInit = {}) => fetch(`${url}${path}`, { ...init, signal: AbortSignal.timeout(8000), headers: { apikey: publicKey, Authorization: `Bearer ${session}`, 'Content-Type': 'application/json' } });
 const deps: StaffDeps = {
-  db, store, quarantineBucket: defaults.quarantineBucket, releasedBucket: defaults.releasedBucket, maxBytes: defaults.maxBytes, copies: backupCopies(backup), log, nowMs: () => Date.now(),
+  db, store, quarantineBucket: defaults.quarantineBucket, releasedBucket: defaults.releasedBucket, maxBytes: defaults.maxBytes, copies: backupCopies(backup), records: erasureRecords(backup, backupKey), log, nowMs: () => Date.now(),
   randomToken: () => Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, '0')).join(''),
   verifyStaff: (session) => staffOfSession(url, publicKey, db, session),
   async asStaff<T>(session: string, fn: string, args: Record<string, unknown>): Promise<T> {

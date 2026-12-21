@@ -5,7 +5,7 @@
 // Never erased automatically: an application with status Hired, and one whose candidate is marked Hired or Legal hold
 // (reported as "held" for an Admin's decision). An application of a vacancy that is still open has no date.
 // The same daily run keeps the candidate's talent-pool flag in step with the consent records and reconciles storage.
-import { eraseApplication, type EraseDeps } from './erasure.ts';
+import { eraseApplication, eraseCandidate, type EraseDeps, type EraseReason } from './erasure.ts';
 import { lockedRun, type RunDeps, type RunResult } from './housekeeping.ts';
 import { reconcileStorage } from './reconcile.ts';
 
@@ -62,6 +62,11 @@ export function retentionRun(d: RetentionDeps, batch = 25): Promise<RunResult> {
       if (processed + failed >= batch || !(await alive())) break;
       if (a.status === 'hired' || a.candidate?.retention_class === 'hired' || a.candidate?.retention_class === 'legal_hold') { held += 1; continue; }
       try { const r = await eraseApplication(d, a.id, 'retention', null); if (r.ok) processed += 1; else failed += 1; } catch { failed += 1; }
+    }
+    // 3b. A person whose application was erased while the durable record of the person could not be written: completed here.
+    for (const e of await d.db.select<{ candidate_id: string | null; reason: string }>('careers_erasure_log', `select=candidate_id,reason&scope=eq.anonymized&candidate_id=not.is.null&erased_at=gt.${iso(d.nowMs() - 14 * 86_400_000)}&order=erased_at.desc&limit=200`)) {
+      if (!(await alive())) break;
+      try { if ((await eraseCandidate(d, e.candidate_id, e.reason as EraseReason, null)) === 'deferred') failed += 1; } catch { failed += 1; }
     }
     // 4. Storage and records must agree.
     let storage: Record<string, unknown> = { skipped: true };

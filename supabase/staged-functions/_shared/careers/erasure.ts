@@ -1,5 +1,9 @@
 // Erasure of one application (data request, consent withdrawal, manual decision or expired retention).
-// Order, each step safe to repeat: (1) the files are marked deleted, which at once blocks release and download;
+// Order, each step safe to repeat: (0) the erasure is recorded in the independent backup store, BEFORE anything else:
+// that record is what a database recovery applies to an older export, so an erasure exists outside the database from
+// the moment it starts. If the store cannot take the record, nothing is changed and the erasure is refused (fail
+// closed; it is repeated when the store answers). Without a configured backup store there are no exports to protect
+// and the step does not exist. (1) the files are marked deleted, which at once blocks release and download;
 // (2) the stored objects are removed from BOTH buckets and their absence is confirmed; (3) the backup copy is removed,
 // or left marked for the backup run; (4) the erasure is recorded in the ledger; (5) the application is anonymized, and
 // the database itself empties every personal field, note, file name and link in the same statement; (6) queued emails
@@ -9,11 +13,14 @@ import type { Db, FileStore, Log } from './ports.ts';
 
 export type EraseReason = 'retention' | 'data_request' | 'consent_withdrawal' | 'manual';
 export interface BackupCopies { remove(documentId: string): Promise<void> }
-export interface EraseDeps { db: Db; store: FileStore; quarantineBucket: string; releasedBucket: string; copies: BackupCopies | null; log: Log; nowMs(): number }
-export type CandidateOutcome = 'anonymized' | 'already' | 'kept' | 'held' | 'none';
+export interface ErasureRecord { application_id: string | null; candidate_id: string | null; scope: 'anonymized' | 'full'; reason: EraseReason; erased_at: string }
+/** The durable erasure record outside the database (backup.ts: erasureRecords). Throws when the store did not confirm it. */
+export interface ErasureRecords { record(e: ErasureRecord): Promise<void> }
+export interface EraseDeps { db: Db; store: FileStore; quarantineBucket: string; releasedBucket: string; copies: BackupCopies | null; records: ErasureRecords | null; log: Log; nowMs(): number }
+export type CandidateOutcome = 'anonymized' | 'already' | 'kept' | 'held' | 'none' | 'deferred';   // deferred: the durable record could not be written; repeated by the next call or the daily run
 export type EraseResult =
   | { ok: true; application: 'anonymized' | 'already'; candidate: CandidateOutcome; documents: number; backup_pending: number }
-  | { ok: false; code: 'unknown' | 'files_remaining' | 'refused' };
+  | { ok: false; code: 'unknown' | 'files_remaining' | 'refused' | 'ledger_unavailable' };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -24,6 +31,11 @@ export async function eraseApplication(d: EraseDeps, applicationId: string, reas
   const app = (await d.db.select<{ id: string; candidate_id: string | null; anonymized_at: string | null }>('careers_applications', `select=id,candidate_id,anonymized_at&id=eq.${applicationId}`))[0];
   if (!app) return { ok: false, code: 'unknown' };
   const docs = await d.db.select<Doc>('careers_application_documents', `select=id,storage_path,deleted_at,backed_up_at,backup_removed_at&application_id=eq.${app.id}`);
+  // 0. Durable record first. Nothing has been changed yet; a failure here leaves everything as it was.
+  if (d.records && !app.anonymized_at) {
+    try { await d.records.record({ application_id: app.id, candidate_id: app.candidate_id, scope: 'anonymized', reason, erased_at: iso(d.nowMs()) }); }
+    catch { d.log('erasure_record_unavailable', { application: app.id }); return { ok: false, code: 'ledger_unavailable' }; }
+  }
   // 1. Mark first: from this moment the database refuses a release, a download grant and the use of an issued grant.
   for (const doc of docs) if (!doc.deleted_at) await d.db.update('careers_application_documents', `id=eq.${doc.id}&deleted_at=is.null`, { deleted_at: iso(d.nowMs()), scan_locked_until: null });
   // 2. Remove from both buckets, whatever the record says about where the file is, and confirm.
@@ -56,6 +68,7 @@ export async function eraseApplication(d: EraseDeps, applicationId: string, reas
   await d.db.update('careers_email_outbox', `application_id=eq.${app.id}&status=in.(pending,failed,sending)`, { status: 'dead', last_error_code: 'erased', locked_until: null });
   // 7.
   const candidate = await eraseCandidate(d, candidateId, reason, erasedBy);
+  if (candidate === 'deferred') { d.log('erasure_record_unavailable', { application: app.id, candidate: true }); return { ok: false, code: 'ledger_unavailable' }; }   // the application is anonymized; the person follows on the next call
   d.log('application_erased', { application: app.id, reason, state, candidate, documents: docs.length, backup_pending: backupPending });
   return { ok: true, application: state, candidate, documents: docs.length, backup_pending: backupPending };
 }
@@ -70,6 +83,7 @@ export async function eraseCandidate(d: EraseDeps, candidateId: string | null, r
   const others = await d.db.select('careers_applications', `select=id&candidate_id=eq.${c.id}&anonymized_at=is.null&limit=1`);
   const merged = await d.db.select('careers_candidates', `select=id&merged_into=eq.${c.id}&anonymized_at=is.null&limit=1`);
   if (others.length || merged.length) return 'kept';
+  if (d.records) { try { await d.records.record({ application_id: null, candidate_id: c.id, scope: 'full', reason, erased_at: iso(d.nowMs()) }); } catch { return 'deferred'; } }
   if (!(await d.db.select('careers_erasure_log', `select=id&candidate_id=eq.${c.id}&scope=eq.full&limit=1`)).length) await d.db.insert('careers_erasure_log', { candidate_id: c.id, scope: 'full', reason, erased_by: erasedBy });
   try { return (await d.db.update('careers_candidates', `id=eq.${c.id}&anonymized_at=is.null`, { anonymized_at: iso(d.nowMs()) })) === 1 ? 'anonymized' : 'already'; }
   catch { d.log('candidate_erasure_refused', { candidate: c.id }); return 'kept'; }   // e.g. an application arrived for this person meanwhile

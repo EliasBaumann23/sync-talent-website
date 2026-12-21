@@ -49,9 +49,9 @@ export function r2Store(c: R2Config, fetchFn: typeof fetch = fetch, timeoutMs = 
         const xml = await r.text();
         for (const m of xml.matchAll(/<Key>([^<]*)<\/Key>/g)) keys.push(m[1]!.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'"));
         token = /<IsTruncated>true<\/IsTruncated>/.test(xml) ? /<NextContinuationToken>([^<]+)<\/NextContinuationToken>/.exec(xml)?.[1] : undefined;
-        if (!token) break;
+        if (!token) return keys;
       }
-      return keys;
+      throw new Error('backup store list incomplete');   // never a short list: recovery and reconciliation rely on completeness
     },
   };
 }

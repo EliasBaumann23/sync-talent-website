@@ -76,6 +76,6 @@ async function erase(b: Record<string, unknown>, d: StaffDeps, staff: Staff): Pr
   const id = b['application_id'], reason = b['reason'];
   if (typeof id !== 'string' || !UUID.test(id) || typeof reason !== 'string' || !REASONS.includes(reason)) return { status: 400, body: { ok: false, code: 'invalid' } };
   const r = await eraseApplication(d, id, reason as EraseReason, staff.id);
-  if (!r.ok) return { status: r.code === 'unknown' ? 404 : 409, body: { ok: false, code: r.code === 'unknown' ? 'unavailable' : r.code } };
+  if (!r.ok) return { status: r.code === 'unknown' ? 404 : r.code === 'ledger_unavailable' ? 503 : 409, body: { ok: false, code: r.code === 'unknown' ? 'unavailable' : r.code } };
   return { status: 200, body: { ...r } };
 }

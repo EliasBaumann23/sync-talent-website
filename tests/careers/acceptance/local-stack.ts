@@ -7,7 +7,7 @@
 //       email provider and backup store (memory). Hosted-only behaviour is therefore NOT verified here.
 import { createHmac, createSign, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { handleApply, type Deps } from '../../../supabase/staged-functions/_shared/careers/apply.ts';
-import { backupCopies, type BackupStore } from '../../../supabase/staged-functions/_shared/careers/backup.ts';
+import { backupCopies, erasureRecords, type BackupStore } from '../../../supabase/staged-functions/_shared/careers/backup.ts';
 import { defaultLimits, defaults, type Config } from '../../../supabase/staged-functions/_shared/careers/config.ts';
 import type { Message } from '../../../supabase/staged-functions/_shared/careers/email.ts';
 import { googleVerifier } from '../../../supabase/staged-functions/_shared/careers/google-identity.ts';
@@ -69,10 +69,10 @@ const applyDeps: Deps = { db, store: files, cfg, log, randomToken: () => randomB
   verifyBot: async (token) => (typeof token === 'string' && token.length >= 4 ? { ok: true } : { ok: false, reason: 'failed' as const }),   // STAND-IN for Turnstile
   verifyAdminSession: async (s) => (await staffOf(s))?.role === 'admin' };
 const BACKUP_KEY = randomBytes(32).toString('base64');
-const erase = { db, store: files, quarantineBucket: Q, releasedBucket: R, copies: backupCopies(vault), log, nowMs: () => Date.now() };
+const erase = { db, store: files, quarantineBucket: Q, releasedBucket: R, copies: backupCopies(vault), records: erasureRecords(vault, BACKUP_KEY), log, nowMs: () => Date.now() };
 const staffDeps: StaffDeps = { ...erase, maxBytes: defaults.maxBytes, randomToken: () => randomBytes(32).toString('hex'), verifyStaff: staffOf,
   asStaff: async <T,>(s: string, fn: string, args: Record<string, unknown>) => { const r = await fetch(`${REST}/rpc/${fn}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${s}` }, body: JSON.stringify(args) }); if (!r.ok) throw new Error('rpc'); return (await r.json()) as T; } };
-const maintenance = (startedMs: number): MaintenanceDeps => ({ db, store: files, quarantineBucket: Q, releasedBucket: R, maxBytes: defaults.maxBytes, backup: vault, backupKey: BACKUP_KEY, copies: backupCopies(vault),
+const maintenance = (startedMs: number): MaintenanceDeps => ({ db, store: files, quarantineBucket: Q, releasedBucket: R, maxBytes: defaults.maxBytes, backup: vault, backupKey: BACKUP_KEY, copies: backupCopies(vault), records: erasureRecords(vault, BACKUP_KEY),
   mailer: { send: async (m: Message) => { sent.push(m); return { ok: true, id: `local-${sent.length}` }; } }, email: { from: 'SYNC TALENT Careers <notifications@example.invalid>', replyTo: 'careers@example.invalid', teamTo: 'team@example.invalid', siteUrl: 'https://example.invalid' },
   log, nowMs: () => Date.now(), startedMs });
 

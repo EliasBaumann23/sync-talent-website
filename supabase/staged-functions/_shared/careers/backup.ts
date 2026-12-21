@@ -2,11 +2,14 @@
 // One copy per document, written once (a CV never changes), encrypted here with a key that the backup store never
 // sees. A copy lives exactly as long as its document: erasure removes it, and a restore refuses every document that
 // is deleted or whose application is anonymized, so a backup can never bring an erased person back. Each daily run
-// also writes an encrypted inventory (document ids, checksums and the erasure ledger: identifiers only) and an
-// encrypted export of the Careers tables; both are dated and kept 35 days. A dated export can contain the data of a
-// person erased after it was taken: it is never restored without applying the current erasure ledger first
-// (scrubExport), and it expires by itself.
+// also writes an encrypted export of the Careers tables and an encrypted inventory (document ids, checksums and the
+// erasure ledger: identifiers only), both taken from ONE database snapshot (careers_export_snapshot, Migration F),
+// dated and kept 35 days. A dated export can contain the data of a person erased after it was taken. Therefore every
+// erasure is first recorded in this store (erasure/..., written before the database is touched, never expiring), and
+// a recovery applies ALL of those records to the export (recoveryLedger + scrubExport). If the records cannot be
+// read completely, the recovery stops: an export is never loaded on an unproven ledger.
 import { lockedRun, type RunDeps, type RunResult } from './housekeeping.ts';
+import type { ErasureRecord, ErasureRecords } from './erasure.ts';
 import { sha256Hex, type FileStore } from './ports.ts';
 
 export interface BackupStore {
@@ -72,19 +75,22 @@ export function backupDue(d: BackupDeps, batch = 10): Promise<RunResult> {
         else await d.backup.remove(copyKey(doc.id));
       } catch { failed += 1; }
     }
-    // Inventory of the day: what a restored system must contain, and what it must never contain again.
+    // Export and inventory of the day, both from the same database snapshot: what a restored system must contain, and
+    // what it must never contain again.
+    let exported = 0;
     if (await alive()) {
       try {
-        const documents = await d.db.select<{ id: string; sha256: string }>(T, `select=id,sha256&backed_up_at=not.is.null&deleted_at=is.null&limit=10000`);
-        const erasures = await d.db.select('careers_erasure_log', `select=application_id,candidate_id,scope,reason,erased_at&order=erased_at.asc&limit=10000`);
-        const day = iso(d.nowMs()).slice(0, 10), name = `inventory/${day}`;
-        await d.backup.put(name, await seal(d.backupKey, name, new TextEncoder().encode(JSON.stringify({ created_at: iso(d.nowMs()), documents, erasures }))));
-        const cutoff = iso(d.nowMs() - INVENTORY_DAYS * 86_400_000).slice(0, 10);
-        for (const k of await d.backup.list('inventory/')) if (/^inventory\/\d{4}-\d\d-\d\d$/.test(k) && k.slice(10) < cutoff) await d.backup.remove(k);
-      } catch { d.log('backup_inventory_failed'); failed += 1; }
+        const e = await exportRun(b); exported = e.rows; failed += e.failed;
+        if (e.export) {
+          const t = e.export.tables, day = iso(d.nowMs()).slice(0, 10), name = `inventory/${day}`;
+          const documents = (t[T] ?? []).filter((r) => r['backed_up_at'] && !r['deleted_at']).map((r) => ({ id: r['id'], sha256: r['sha256'] }));
+          const erasures = (t['careers_erasure_log'] ?? []).map((r) => ({ application_id: r['application_id'], candidate_id: r['candidate_id'], scope: r['scope'], reason: r['reason'], erased_at: r['erased_at'] }));
+          await d.backup.put(name, await seal(d.backupKey, name, new TextEncoder().encode(JSON.stringify({ created_at: e.export.created_at, snapshot: e.export.snapshot ?? null, documents, erasures }))));
+          const cutoff = iso(d.nowMs() - INVENTORY_DAYS * 86_400_000).slice(0, 10);
+          for (const k of await d.backup.list('inventory/')) if (/^inventory\/\d{4}-\d\d-\d\d$/.test(k) && k.slice(10) < cutoff) await d.backup.remove(k);
+        }
+      } catch { d.log('export_failed'); failed += 1; }
     }
-    let exported = 0;
-    if (await alive()) { try { const e = await exportRun(b, alive); exported = e.rows; failed += e.failed; } catch { d.log('export_failed'); failed += 1; } }
     return { processed, failed, removed: erased.removed, exported, configured: true };
   });
 }
@@ -92,36 +98,37 @@ export function backupDue(d: BackupDeps, batch = 10): Promise<RunResult> {
 // ---- Database export -------------------------------------------------------------------------------------------------
 // Every Careers table that holds recruitment data, in dependency order. Not exported: rate-limit counters, upload
 // attempts, download grants and the public list (all short-lived or derived), and the run register.
+// careers_public_positions is derived (the published copy of active vacancies); it is exported so that a recovery
+// restores the public list exactly, without replaying publication.
 export const EXPORT_TABLES: ReadonlyArray<[table: string, order: string]> = [
   ['careers_retention_settings', 'id'], ['careers_privacy_notices', 'id'], ['careers_admin_users', 'user_id'], ['careers_clients', 'id'], ['careers_jobs', 'id'], ['careers_job_events', 'id'],
   ['careers_candidates', 'id'], ['careers_applications', 'id'], ['careers_application_documents', 'id'], ['careers_consents', 'id'], ['careers_application_notes', 'id'],
-  ['careers_application_events', 'id'], ['careers_data_requests', 'id'], ['careers_erasure_log', 'id'], ['careers_email_outbox', 'id'],
+  ['careers_application_events', 'id'], ['careers_data_requests', 'id'], ['careers_erasure_log', 'id'], ['careers_email_outbox', 'id'], ['careers_public_positions', 'slug'],
 ];
-export const EXPORT_FORMAT = 'sync-careers-export/1';
-export const EXPORT_PAGE = 1000, EXPORT_MAX_ROWS = 100_000, EXPORT_MAX_BYTES = 64 * 1024 * 1024;
+export const EXPORT_FORMAT = 'sync-careers-export/2';   // 2: one database snapshot (Migration F). Format 1 (table by table) is no longer written or accepted.
+export const EXPORT_MAX_ROWS = 100_000, EXPORT_MAX_BYTES = 64 * 1024 * 1024;
 type Row = Record<string, unknown>;
-export interface DbExport { format: string; created_at: string; counts: Record<string, number>; tables: Record<string, Row[]> }
+export interface DbExport { format: string; created_at: string; snapshot?: string; counts: Record<string, number>; tables: Record<string, Row[]>; scrubbed?: { ledger_listed_at: string; records: number } }
 export const exportName = (day: string) => `db/${day}`;
 
 async function squeeze(bytes: Uint8Array, mode: 'gzip' | 'gunzip'): Promise<Uint8Array> {
   const stream = new Blob([bytes as BlobPart]).stream().pipeThrough(mode === 'gzip' ? new CompressionStream('gzip') : new DecompressionStream('gzip'));
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
-/** Reads every exported table completely (keyset pages). Throws if a table is larger than the limit: a partial export is never stored. */
-export async function readExport(d: Pick<BackupDeps, 'db' | 'nowMs'>, alive: () => Promise<boolean> = async () => true): Promise<DbExport> {
-  const out: DbExport = { format: EXPORT_FORMAT, created_at: iso(d.nowMs()), counts: {}, tables: {} };
-  for (const [table, order] of EXPORT_TABLES) {
-    const rows: Row[] = []; let after: string | null = null;
-    for (;;) {
-      if (!(await alive())) throw new Error('export interrupted');
-      const page: Row[] = await d.db.select<Row>(table, `select=*&order=${order}.asc&limit=${EXPORT_PAGE}${after === null ? '' : `&${order}=gt.${encodeURIComponent(after)}`}`);
-      rows.push(...page);
-      if (page.length < EXPORT_PAGE) break;
-      if (rows.length >= EXPORT_MAX_ROWS) throw new Error('export too large');
-      after = String(page[page.length - 1]![order]);
-    }
-    out.tables[table] = rows; out.counts[table] = rows.length;
+/** Reads every exported table in ONE database statement, therefore from one snapshot: an application, its document,
+ *  consents, history and queued emails are either all in the export or all absent, and so is every erasure. There is
+ *  no table-by-table fallback: without the snapshot function no export is written, and the run reports the failure. */
+export async function readExport(d: Pick<BackupDeps, 'db'>): Promise<DbExport> {
+  const raw = await d.db.rpc<{ format?: unknown; created_at?: unknown; snapshot?: unknown; tables?: Record<string, unknown> }>('careers_export_snapshot', {});
+  if (!raw || raw.format !== EXPORT_FORMAT || typeof raw.created_at !== 'string' || typeof raw.tables !== 'object' || raw.tables === null) throw new Error('snapshot unreadable');
+  const out: DbExport = { format: EXPORT_FORMAT, created_at: raw.created_at, ...(typeof raw.snapshot === 'string' ? { snapshot: raw.snapshot } : {}), counts: {}, tables: {} };
+  let total = 0;
+  for (const [table] of EXPORT_TABLES) {
+    const rows = raw.tables[table]; if (!Array.isArray(rows)) throw new Error('snapshot incomplete');
+    out.tables[table] = rows as Row[]; out.counts[table] = rows.length; total += rows.length;
   }
+  if (Object.keys(raw.tables).length !== EXPORT_TABLES.length) throw new Error('snapshot has unexpected tables');
+  if (total > EXPORT_MAX_ROWS) throw new Error('export too large');
   return out;
 }
 export async function sealExport(secret: string, name: string, exp: DbExport): Promise<{ sealed: Uint8Array; sha256: string }> {
@@ -165,10 +172,10 @@ export function exportProblems(exp: DbExport): string[] {
 const APPLICATION_PERSONAL = ['submitted_first_name', 'submitted_last_name', 'submitted_email', 'submitted_email_normalized', 'submitted_phone', 'submitted_location', 'submitted_position', 'submitted_linkedin_url', 'comments'];
 const CANDIDATE_PERSONAL = ['first_name', 'last_name', 'email', 'email_normalized', 'phone', 'phone_normalized', 'current_location', 'current_position', 'linkedin_url', 'source_reference', 'retention_exception_note'];
 export interface LedgerEntry { application_id: string | null; candidate_id: string | null; scope: string; erased_at: string }
-/** The mandatory gate of a database recovery: applies the CURRENT erasure ledger (from the live database or from the
- *  newest inventory in the backup store) to an OLDER export, so that nobody erased since then is brought back. Pure:
- *  returns a new export; the result must pass exportProblems before it is loaded anywhere. */
-export function scrubExport(exp: DbExport, ledger: readonly LedgerEntry[]): { export: DbExport; applications: number; candidates: number } {
+/** The mandatory gate of a database recovery: applies the CURRENT erasure ledger (recoveryLedger: every erasure record
+ *  in the backup store) to an OLDER export, so that nobody erased since then is brought back. Pure: returns a new
+ *  export; the result must pass exportProblems before it is loaded anywhere. */
+export function scrubExport(exp: DbExport, ledger: readonly LedgerEntry[], proof?: Pick<RecoveryLedger, 'listed_at' | 'records'>): { export: DbExport; applications: number; candidates: number } {
   const out: DbExport = JSON.parse(JSON.stringify(exp)), t = out.tables;
   const apps = new Map<string, string>(), people = new Map<string, string>();
   for (const e of ledger) {
@@ -186,6 +193,16 @@ export function scrubExport(exp: DbExport, ledger: readonly LedgerEntry[]): { ex
     a['candidate_id'] = null; a['matched_candidate_id'] = null; a['repeat_of'] = null; a['match_status'] = 'new'; a['anonymized_at'] ??= at;
   }
   for (const a of t['careers_applications'] ?? []) if (a['repeat_of'] && apps.has(String(a['repeat_of']))) a['repeat_of'] = null;
+  // The person follows the application, by the rule of the live system (erasure.ts, eraseCandidate): anonymized once
+  // no other application and no merged record still describes them, unless Hired or under Legal hold.
+  const followed: LedgerEntry[] = [];
+  for (const e of ledger) {
+    if (e.scope !== 'anonymized' || !e.candidate_id || people.has(e.candidate_id)) continue;
+    const c = (t['careers_candidates'] ?? []).find((x) => x['id'] === e.candidate_id);
+    if (!c || c['anonymized_at'] || c['retention_class'] === 'hired' || c['retention_class'] === 'legal_hold') continue;
+    if ((t['careers_applications'] ?? []).some((x) => x['candidate_id'] === e.candidate_id && !x['anonymized_at']) || (t['careers_candidates'] ?? []).some((x) => x['merged_into'] === e.candidate_id && !x['anonymized_at'])) continue;
+    people.set(e.candidate_id, e.erased_at); followed.push({ application_id: null, candidate_id: e.candidate_id, scope: 'full', erased_at: e.erased_at, ...((e as unknown as Row)['reason'] ? { reason: (e as unknown as Row)['reason'] } : {}) } as LedgerEntry);
+  }
   for (const doc of t['careers_application_documents'] ?? []) if (apps.has(String(doc['application_id']))) { doc['original_filename'] = '[redacted]'; doc['deleted_at'] ??= apps.get(String(doc['application_id'])); }
   for (const n of t['careers_application_notes'] ?? []) if (apps.has(String(n['application_id']))) n['body'] = '[redacted]';
   t['careers_email_outbox'] = (t['careers_email_outbox'] ?? []).filter((o) => !apps.has(String(o['application_id'])));
@@ -199,8 +216,9 @@ export function scrubExport(exp: DbExport, ledger: readonly LedgerEntry[]): { ex
   for (const a of t['careers_applications'] ?? []) if (a['matched_candidate_id'] && people.has(String(a['matched_candidate_id']))) { a['matched_candidate_id'] = null; if (a['match_status'] === 'suggested') a['match_status'] = 'rejected'; }
   // The ledger itself is carried forward complete: the restored system must know every erasure.
   const have = new Set((t['careers_erasure_log'] ?? []).map((e) => `${e['application_id']}|${e['candidate_id']}|${e['scope']}`));
-  for (const e of ledger) if (!have.has(`${e.application_id}|${e.candidate_id}|${e.scope}`)) (t['careers_erasure_log'] ??= []).push({ ...e, reason: (e as unknown as Row)['reason'] ?? 'manual' });
+  for (const e of [...ledger, ...followed]) if (!have.has(`${e.application_id}|${e.candidate_id}|${e.scope}`)) (t['careers_erasure_log'] ??= []).push({ id: crypto.randomUUID(), candidate_id: e.candidate_id, application_id: e.application_id, scope: e.scope, reason: (e as unknown as Row)['reason'] ?? 'manual', erased_at: e.erased_at, erased_by: null });   // a complete row, as the table holds it
   for (const [table] of EXPORT_TABLES) out.counts[table] = (t[table] ?? []).length;
+  if (proof) out.scrubbed = { ledger_listed_at: proof.listed_at, records: proof.records }; else delete out.scrubbed;   // only an export scrubbed with a complete ledger may be loaded
   return { export: out, applications, candidates };
 }
 /** Live reconciliation of the erasure ledger: everything the ledger says is erased really is. An empty list means consistent. */
@@ -218,18 +236,77 @@ export async function ledgerProblems(d: Pick<BackupDeps, 'db'>): Promise<string[
   return [...new Set(problems)];
 }
 /** Daily: one encrypted export, read back and compared before it counts; exports older than 35 days are removed. */
-async function exportRun(d: BackupDeps & { backup: BackupStore }, alive: () => Promise<boolean>): Promise<{ rows: number; failed: number }> {
+async function exportRun(d: BackupDeps & { backup: BackupStore }): Promise<{ rows: number; failed: number; export: DbExport | null }> {
   const day = iso(d.nowMs()).slice(0, 10), name = exportName(day);
-  const exp = await readExport(d, alive), problems = exportProblems(exp);
-  if (problems.length) d.log('export_inconsistent', { problems: problems.slice(0, 10).join(',') });   // stored all the same: it is the state of the day; reported as a failure
+  const exp = await readExport(d), problems = exportProblems(exp);
+  // One snapshot cannot be half-written, so a problem here is a defect in the records themselves. The export is still
+  // stored (it is the state of the day) and the run is reported as failed.
+  if (problems.length) d.log('export_inconsistent', { problems: problems.slice(0, 10).join(',') });
   const { sealed, sha256 } = await sealExport(d.backupKey, name, exp);
   await d.backup.put(name, sealed);
   const back = await d.backup.get(name), opened = back ? await openExport(d.backupKey, name, back) : null;
-  if (!opened || opened.sha256 !== sha256) { await d.backup.remove(name); d.log('export_copy_invalid'); return { rows: 0, failed: 1 }; }
+  if (!opened || opened.sha256 !== sha256) { await d.backup.remove(name); d.log('export_copy_invalid'); return { rows: 0, failed: 1, export: null }; }
   const cutoff = iso(d.nowMs() - INVENTORY_DAYS * 86_400_000).slice(0, 10);
   for (const k of await d.backup.list('db/')) if (/^db\/\d{4}-\d\d-\d\d$/.test(k) && k.slice(3) < cutoff) await d.backup.remove(k);
-  d.log('export_stored', { day, rows: Object.values(exp.counts).reduce((a, b) => a + b, 0), bytes: sealed.length });
-  return { rows: Object.values(exp.counts).reduce((a, b) => a + b, 0), failed: problems.length ? 1 : 0 };
+  const rows = Object.values(exp.counts).reduce((a, b) => a + b, 0);
+  d.log('export_stored', { day, rows, bytes: sealed.length });
+  return { rows, failed: problems.length ? 1 : 0, export: exp };
+}
+
+// ---- Durable erasure records -----------------------------------------------------------------------------------------
+// One small encrypted object per erasure, written to the backup store BEFORE the database is changed (erasure.ts,
+// step 0), under a name the lifecycle rules of the store do not expire. Identifiers, scope, reason and time only:
+// the same content as a row of the erasure ledger. Purpose: an erasure that happens after the last export must
+// survive the loss of the database. Consequence of the order: a record can exist for an erasure that did not
+// complete; a recovery then anonymizes that application as well, which is the safe direction (its erasure had been
+// ordered and its files were being deleted).
+export const recordKey = (e: Pick<ErasureRecord, 'application_id' | 'candidate_id' | 'scope'>) => (e.scope === 'full' ? `erasure/c/${e.candidate_id}` : `erasure/a/${e.application_id}`);
+const RECORD_KEY = /^erasure\/(a|c)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+async function putRecord(b: BackupStore, secret: string, e: ErasureRecord): Promise<void> {
+  const name = recordKey(e); if (!RECORD_KEY.test(name)) throw new Error('erasure record without identifier');
+  const body = new TextEncoder().encode(JSON.stringify({ v: 1, application_id: e.application_id, candidate_id: e.candidate_id, scope: e.scope, reason: e.reason, erased_at: e.erased_at }));
+  await b.put(name, await seal(secret, name, body));
+  const back = await b.get(name), plain = back ? await unseal(secret, name, back) : null;   // read back: counted only when the store returns it intact
+  if (!plain || plain.length !== body.length || !plain.every((x, i) => x === body[i])) throw new Error('erasure record not confirmed');
+}
+export const erasureRecords = (b: BackupStore | null, secret: string): ErasureRecords | null => (b ? { record: (e) => putRecord(b, secret, e) } : null);
+
+export class LedgerIncomplete extends Error {}
+export interface RecoveryLedger { format: 'sync-careers-ledger/1'; complete: true; listed_at: string; for_export: string; records: number; erasures: LedgerEntry[] }
+/** The erasure ledger for a recovery, read from the backup store alone (the database may be gone). Complete or nothing:
+ *  it throws LedgerIncomplete when the store cannot list or return a record, when a record does not open with the key
+ *  or does not match its name, when the listing changes while it is read, and when the export to be restored knows an
+ *  erasure for which the store holds no record (which proves that records are missing). */
+export async function recoveryLedger(b: BackupStore, secret: string, exp: DbExport, nowMs: () => number = Date.now): Promise<RecoveryLedger> {
+  const no = (why: string): never => { throw new LedgerIncomplete(why); };
+  const listing = async () => { try { return (await b.list('erasure/')).sort(); } catch { return no('the backup store did not list the erasure records'); } };
+  const keys = await listing(), erasures: LedgerEntry[] = [], have = new Set<string>();
+  for (const k of keys) {
+    const m = RECORD_KEY.exec(k); if (!m) no('an object under erasure/ is not an erasure record');
+    let sealed: Uint8Array | null = null; try { sealed = await b.get(k); } catch { no('the backup store did not return an erasure record'); }
+    const plain = sealed ? await unseal(secret, k, sealed) : null; if (!plain) no('an erasure record is missing, damaged or was written with another key');
+    let e: Record<string, unknown> = {}; try { e = JSON.parse(new TextDecoder().decode(plain!)); } catch { no('an erasure record is unreadable'); }
+    const scope = m![1] === 'c' ? 'full' : 'anonymized', id = m![1] === 'c' ? e['candidate_id'] : e['application_id'];
+    if (e['v'] !== 1 || e['scope'] !== scope || id !== m![2] || typeof e['erased_at'] !== 'string' || !Number.isFinite(Date.parse(e['erased_at'] as string))) no('an erasure record does not match its name');
+    erasures.push({ application_id: (e['application_id'] as string | null) ?? null, candidate_id: (e['candidate_id'] as string | null) ?? null, scope, erased_at: e['erased_at'] as string, ...(typeof e['reason'] === 'string' ? { reason: e['reason'] } : {}) } as LedgerEntry);
+    have.add(k);
+  }
+  if ((await listing()).join('\n') !== keys.join('\n')) no('the erasure records changed while they were read: repeat');
+  if (!Array.isArray(exp.tables?.['careers_erasure_log'])) no('the export has no erasure ledger to compare with');
+  for (const row of exp.tables['careers_erasure_log']!) {
+    if (row['scope'] !== 'anonymized' && row['scope'] !== 'full') continue;
+    if (!have.has(recordKey(row as unknown as ErasureRecord))) no('the export knows an erasure that has no record in the backup store: the records are not complete');
+  }
+  return { format: 'sync-careers-ledger/1', complete: true, listed_at: iso(nowMs()), for_export: exp.created_at, records: erasures.length, erasures };
+}
+/** Why an export may not be loaded with this ledger (empty: it may). Used by the recovery tool before and after scrubbing. */
+export function recoveryProblems(exp: DbExport, ledger: unknown): string[] {
+  const l = ledger as Partial<RecoveryLedger> | null, problems: string[] = [];
+  if (!l || l.format !== 'sync-careers-ledger/1' || l.complete !== true || !Array.isArray(l.erasures) || typeof l.listed_at !== 'string') return ['the ledger file was not produced by the "ledger" command, or is not complete'];
+  if (l.records !== l.erasures.length) problems.push('the ledger file was altered');
+  if (l.for_export !== exp.created_at) problems.push('the ledger was built for another export');
+  if (!(Date.parse(l.listed_at) >= Date.parse(exp.created_at))) problems.push('the ledger is older than the export');
+  return problems;
 }
 
 /** Weekly: every copy is read back, decrypted and compared with the document's checksum; copies nothing accounts for are removed. */
@@ -271,9 +348,20 @@ export function verifyBackups(d: BackupDeps, batch = 40): Promise<RunResult> {
         if (problems.length) { d.log('export_invalid', { day: newest.slice(3), problems: problems.slice(0, 10).join(',') }); failed += 1; } else exportDay = newest.slice(3);
       }
     } catch { failed += 1; }
+    // Every erasure the database knows has its record in the store (it is written first; a missing one means the store
+    // lost it or an erasure ran while no store was configured). Rewritten at once, and reported.
+    let rewritten = 0;
+    try {
+      const stored = new Set(await d.backup.list('erasure/'));
+      for (const e of await d.db.select<ErasureRecord>('careers_erasure_log', 'select=application_id,candidate_id,scope,reason,erased_at&scope=in.(anonymized,full)&order=erased_at.desc&limit=5000')) {
+        if (stored.has(recordKey(e))) continue;
+        await erasureRecords(d.backup, d.backupKey)!.record(e); stored.add(recordKey(e)); rewritten += 1;
+      }
+      if (rewritten) { d.log('erasure_record_missing', { rewritten }); failed += 1; }
+    } catch { failed += 1; }
     // Erasure ledger against the live records.
     try { const problems = await ledgerProblems(d); if (problems.length) { d.log('erasure_ledger_inconsistent', { problems: problems.join(',') }); failed += 1; } } catch { failed += 1; }
-    return { processed, failed, removed, export_verified: exportDay, configured: true };
+    return { processed, failed, removed, export_verified: exportDay, erasure_records_rewritten: rewritten, configured: true };
   });
 }
 

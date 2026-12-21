@@ -1,7 +1,7 @@
 // Wiring shared by the functions: environment, database, file storage, backup store and mailer. Deno only; the
 // isolated tests never import this file and supply their own stand-ins for everything it creates.
 import { createClient } from 'npm:@supabase/supabase-js@2.119.0';
-import { backupCopies, type BackupStore } from './backup.ts';
+import { backupCopies, erasureRecords, type BackupStore } from './backup.ts';
 import { defaults } from './config.ts';
 import { resendMailer, type EmailConfig, type Mailer } from './email.ts';
 import type { MaintenanceDeps } from './maintenance.ts';
@@ -53,5 +53,5 @@ export const email: EmailConfig | null = mailReady ? { from: mail.from, replyTo:
 export const mailer: Mailer | null = mailReady ? resendMailer(mail.key) : null;
 
 export const maintenanceDeps = (startedMs: number): MaintenanceDeps => ({ db, store, quarantineBucket: defaults.quarantineBucket, releasedBucket: defaults.releasedBucket, maxBytes: defaults.maxBytes,
-  backup, backupKey, copies: backupCopies(backup), mailer, email, log, nowMs: () => Date.now(), startedMs });
-export { backupCopies, defaults };
+  backup, backupKey, copies: backupCopies(backup), records: erasureRecords(backup, backupKey), mailer, email, log, nowMs: () => Date.now(), startedMs });
+export { backupCopies, defaults, erasureRecords };

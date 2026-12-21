@@ -7,7 +7,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"; REPO="$HERE/../../.."; D=/tmp/careers-sql
 SECRET='local-test-secret-not-used-anywhere-else-0123456789'; W=${SCANNER_TEST_DIR:-/tmp/scanwork}; WORK=${ACCEPTANCE_DIR:-/tmp/atlas-acceptance-local}
 read -r CLAMD FRESH < /tmp/clam-paths || { echo "ClamAV is not installed for the tests (services/careers-scanner/tests/run_local.sh)"; exit 2; }
 rm -rf "$WORK"; mkdir -p "$WORK"; bash "$ACC/make_fixtures.sh" "$WORK/fixtures" >/dev/null || exit 2
-bash "$REPO/tests/careers/bootstrap_local_db.sh" "$REPO/docs/careers/proposed-applications-migration-d.sql" "$REPO/docs/careers/proposed-applications-migration-e.sql" >/dev/null 2>&1 || exit 2
+bash "$REPO/tests/careers/bootstrap_local_db.sh" "$REPO/docs/careers/proposed-applications-migration-d.sql" "$REPO/docs/careers/proposed-applications-migration-e.sql" "$REPO/docs/careers/proposed-applications-migration-f.sql" >/dev/null 2>&1 || exit 2
 P="psql -h $D -p 5499 -U postgres -Atq -v ON_ERROR_STOP=1"
 # like hosted: one real external draft vacancy and one real staff member exist before the run
 $P -c "insert into auth.users(id) values ('99999999-9999-4999-8999-999999999999'); insert into public.careers_admin_users(user_id, role, active) values ('99999999-9999-4999-8999-999999999999','admin',true); set role service_role; insert into public.careers_jobs(slug,title,application_method) values('existing-draft','Existing Draft','external')" || exit 2

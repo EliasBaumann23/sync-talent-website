@@ -3,7 +3,7 @@
 # with FICTIONAL data and locally signed sessions. Never contacts the hosted project.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; D=/tmp/careers-sql; SECRET='local-test-secret-not-used-anywhere-else-0123456789'
-bash "$HERE/../bootstrap_local_db.sh" "$HERE/../../../docs/careers/proposed-applications-migration-d.sql" "$HERE/../../../docs/careers/proposed-applications-migration-e.sql" >/dev/null 2>&1
+bash "$HERE/../bootstrap_local_db.sh" "$HERE/../../../docs/careers/proposed-applications-migration-d.sql" "$HERE/../../../docs/careers/proposed-applications-migration-e.sql" "$HERE/../../../docs/careers/proposed-applications-migration-f.sql" >/dev/null 2>&1
 psql -h $D -p 5499 -U postgres -q -f "$HERE/seed.sql" >/dev/null
 pkill -f 'postgrest /tmp/careers-sql' 2>/dev/null || true
 cat > $D/postgrest.conf <<C
