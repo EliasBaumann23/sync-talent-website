@@ -3,9 +3,11 @@
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { handleApply, type Deps } from '../../../supabase/staged-functions/_shared/careers/apply.ts';
 import { defaultLimits, defaults, type Config } from '../../../supabase/staged-functions/_shared/careers/config.ts';
-import { cleanupAbandonedUploads, inspectPendingDocuments } from '../../../supabase/staged-functions/_shared/careers/housekeeping.ts';
+import { cleanupAbandonedUploads } from '../../../supabase/staged-functions/_shared/careers/housekeeping.ts';
 import { restDb, sha256Hex, type BotResult, type Db, type Store } from '../../../supabase/staged-functions/_shared/careers/ports.ts';
-import { processDocument, type InspectionRequest, type Scanner } from '../../../supabase/staged-functions/_shared/careers/scanner.ts';
+import { readBoundedJson, type InspectionRequest } from '../../../supabase/staged-functions/_shared/careers/scanner.ts';
+import { googleVerifier, type Identity } from '../../../supabase/staged-functions/_shared/careers/google-identity.ts';
+import * as P from '../../../supabase/staged-functions/_shared/careers/pull.ts';
 import { verifyTurnstile } from '../../../supabase/staged-functions/_shared/careers/turnstile.ts';
 import { sanitizeFilename, validateFields } from '../../../supabase/staged-functions/_shared/careers/validation.ts';
 import { emptyValues, validateApplication, type ApplicationValues } from '../../../src/lib/careers/application';
@@ -32,6 +34,8 @@ class MemoryStore implements Store {
   async download(bucket: string, path: string, maxBytes: number) { const o = this.objects.get(`${bucket}/${path}`); return !o || o.length > maxBytes ? null : o; }
   async put(bucket: string, path: string, bytes: Uint8Array) { const k = `${bucket}/${path}`; if (this.objects.has(k)) throw new Error('exists'); this.objects.set(k, bytes); }
   async remove(bucket: string, paths: string[]) { for (const p of paths) this.objects.delete(`${bucket}/${p}`); }
+  links: Array<{ bucket: string; path: string; seconds: number; url: string }> = []; linkBase = 'mem:/';
+  async signDownload(bucket: string, path: string, seconds: number) { const url = `${this.linkBase}/storage/v1/object/sign/${bucket}/${path}?token=${randomBytes(24).toString('hex')}`; this.links.push({ bucket, path, seconds, url }); return url; }
   browserUpload(url: string, bytes: Uint8Array): number { const k = url.replace('mem://', ''); if (!this.signed.has(k)) return 403; if (this.objects.has(k)) return 409; this.objects.set(k, bytes); return 200; }
 }
 const pdf = (text = 'Fictional CV', pad = 0) => new TextEncoder().encode(`%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n% ${text} ${'x'.repeat(pad)}\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n`);
@@ -260,15 +264,51 @@ await check('B05 too many unfinished uploads: further attempts are refused until
   eq([rs.filter((r) => r.body['ok']).length, rs.filter((r) => r.body['code'] === 'busy').length], [3, 5], 'eight simultaneous starts, cap 3');
   eq(code(await call({ action: 'start', slug: 'fictional-open', turnstile_token: 'ok' }, { ...base, cfg: { ...cfg, maxOpenTotal: 2 } })), '503 busy', 'total cap');
 });
-// ---------- Document release foundation (inspection service MOCKED, file store MOCKED, database real) ----------
+// ---------- Document release foundation (inspection worker MOCKED, file store MOCKED, database real) ----------
+// Revision 3: documents reach the worker only through a lease and come back only with that lease's ticket (pull.ts).
+// The stand-in worker below answers a lease like the real one does; everything on the backend side is the real code.
+type Scanner = { inspect(req: InspectionRequest): Promise<unknown> };
 const scanner = (make: (req: InspectionRequest) => unknown): Scanner => ({ inspect: async (req) => make(req) });
+const WORKER: Identity = { sub: '112233445566778899001', email: 'careers-scanner-runtime@fictional-project.iam.gserviceaccount.com' };
+const TICKET_SECRET = 'local-ticket-secret-not-used-anywhere-else-0123456789abcdef';
+const pullLog: string[] = [];
+const pullDeps = (o: { store?: Store; nowMs?: () => number; startedMs?: number } = {}): P.PullDeps => {
+  const s = o.store ?? store;
+  return { db, store: { signUpload: (b, p) => s.signUpload(b, p), download: (b, p, m) => s.download(b, p, m), put: (b, p, x) => s.put(b, p, x), remove: (b, p) => s.remove(b, p), signDownload: (b, p, t) => store.signDownload(b, p, t) },
+    ticketSecret: TICKET_SECRET, quarantineBucket: cfg.quarantineBucket, releasedBucket: cfg.releasedBucket, maxBytes: cfg.maxBytes, log: (e, f) => { pullLog.push(JSON.stringify({ e, ...f })); }, uuid: () => randomUUID(), nowMs: o.nowMs ?? (() => Date.now()), ...(o.startedMs ? { startedMs: o.startedMs } : {}) };
+};
+const QCOLS = 'id,storage_path,sha256,size_bytes,scan_attempts,inspection_status,scan_status,inspected_at,scanned_at,scan_locked_until';
+const qrow = async (id: string) => (await db.select<P.QueueDoc>('careers_application_documents', `select=${QCOLS}&id=eq.${id}`))[0]!;
+const reqOf = (l: P.LeasedDocument): InspectionRequest => ({ request_id: l.request_id, document_id: l.document_id, sha256: l.sha256, size_bytes: l.size_bytes });
+const outcomeOf = (a: { status: number; body: Record<string, unknown> }) => String(a.body['outcome'] ?? `${a.status} ${a.body['code']}`);
+/** One document through the pull flow: lease -> the stand-in worker answers -> result with the ticket. An interrupted release is completed without the worker. */
+async function processDocument(o: { scanner: Scanner | null; store?: Store; nowMs?: () => number }, doc: { id: string }): Promise<string> {
+  if (!o.scanner) return 'skipped';
+  const d = pullDeps(o), r = await qrow(doc.id);
+  if (P.freshPair(r, d.nowMs())) return P.completeStored(d, r);
+  const l = await P.leaseDocument(d, WORKER, r); if (!l) return 'not_leased';
+  let body: Record<string, unknown>;
+  try { body = { ticket: l.ticket, response: await o.scanner.inspect(reqOf(l)) }; } catch { body = { ticket: l.ticket, failure: 'download_failed' }; }   // a worker that could not do its work
+  return outcomeOf(await P.submitResult(d, WORKER, body));
+}
+/** One run of the queue as the worker drives it: poll, then lease / answer / report until nothing is handed out. */
+async function runQueue(sc: Scanner, o: { nowMs?: () => number } = {}, max = 20) {
+  const d = pullDeps(o), p = await P.poll(d); let processed = 0, failed = 0;
+  for (let i = 0; i < max; i++) {
+    const l = (await P.leaseNext(d, WORKER)).body['document'] as P.LeasedDocument | null; if (!l) break;
+    const out = outcomeOf(await P.submitResult(d, WORKER, { ticket: l.ticket, response: await sc.inspect(reqOf(l)) }));
+    if (out === 'released' || out === 'blocked') processed += 1; else failed += 1;
+  }
+  return { waiting: p.body['waiting'] as number, released: p.body['released'] as number, processed, failed };
+}
+const park = () => sql(`update public.careers_application_documents set scan_next_attempt_at=now()+interval '1 day' where released_at is null`, 'service_role');   // earlier fixtures leave the queue
 // A stand-in answer in the reviewed contract (policy 1.1.0): reasons, signature build time and the retryable flag are consistent with the two results.
 const sigs = (ageHours = 3, version = '28214') => ({ version, built_at: new Date(Date.now() - ageHours * 3600_000).toISOString(), age_hours: ageHours });
 const answer = (req: InspectionRequest, pi = 'passed', ms = 'clean', over: Record<string, unknown> = {}) => ({ request_id: req.request_id, document_id: req.document_id, sha256: req.sha256, size_bytes: req.size_bytes, processed_at: new Date().toISOString(),
   policy_version: '1.1.0', retryable: pi === 'error' || ms === 'error',
   pdf_inspection: { result: pi, engine: 'sync-pdf-policy/1.1.0 qpdf-test', reasons: pi === 'rejected' ? ['javascript'] : pi === 'error' ? ['inspection_failed'] : [] },
   malware_scan: { result: ms, engine: 'clamav-test', ...(ms === 'error' ? { code: 'scan_failed' } : {}), signatures: sigs() }, ...over });
-const docDeps = (s: Scanner | null) => ({ db, store, scanner: s, quarantineBucket: cfg.quarantineBucket, releasedBucket: cfg.releasedBucket, maxBytes: cfg.maxBytes, log: () => {}, uuid: () => randomUUID() });
+const docDeps = (s: Scanner | null): { scanner: Scanner | null; store?: Store; nowMs?: () => number } => ({ scanner: s });
 async function submitted(text: string) {
   const a = await begin('fictional-open', base, pdf(text)); const r = await fin(a);
   const row = sql(`select d.id||'|'||d.storage_path||'|'||d.sha256||'|'||d.size_bytes||'|'||d.application_id from public.careers_application_documents d join public.careers_applications a on a.id=d.application_id where a.reference='${r.body['reference']}'`).split('|');
@@ -280,7 +320,7 @@ await check('D01 [mock scanner] both checks passed for the same document: releas
   const d = await submitted('D01'); eq(await processDocument(docDeps(scanner((q) => answer(q))), d), 'released', 'outcome');
   eq([state(d.id), inBuckets(d.storage_path)], ['passed|clean|careers-cv|t|-', [false, true]], 'state');
   eq(await sha256Hex(store.objects.get(`careers-cv/${d.storage_path}`)!), d.sha256, 'released bytes');
-  eq(await processDocument(docDeps(scanner((q) => answer(q, 'rejected', 'infected'))), d), 'retry', 'a later contradicting answer cannot change a release');
+  eq(await processDocument(docDeps(scanner((q) => answer(q, 'rejected', 'infected'))), d), 'not_leased', 'a released document is never leased again: a later contradicting answer cannot even be submitted');
   eq(state(d.id), 'passed|clean|careers-cv|t|-', 'state unchanged');
 });
 await check('D02 [mock scanner] one check missing, failed, timed out, unknown or malformed: never released', async () => {
@@ -319,27 +359,25 @@ await check('D04 [mock scanner] bytes changed after submission: blocked with a c
     if (u.status < 400) throw new Error(`direct release accepted from ${who}`);
   }
 });
-await check('D05 [mock scanner] the inspection queue: bounded, leased, releases only complete results', async () => {
-  sql(`update public.careers_application_documents set scan_next_attempt_at=now()+interval '1 day' where released_at is null`, 'service_role');   // park earlier fixtures
-  const good = await submitted('D05 good'), bad = await submitted('D05 bad');
-  const h = { ...docDeps(scanner((q) => answer(q, 'passed', q.document_id === bad.id ? 'error' : 'clean'))), nowMs: () => Date.now() };
-  const [r1, r2] = await Promise.all([inspectPendingDocuments(h), inspectPendingDocuments(h)]);
-  eq([[r1.ran, r2.ran].sort(), r1.processed + r2.processed, r1.failed + r2.failed], [[false, true], 1, 1], 'one run, one released, one to retry');
+await check('D05 [mock worker] the inspection queue: leased one by one, two runs at once never take the same document, releases only complete results', async () => {
+  park(); const good = await submitted('D05 good'), bad = await submitted('D05 bad'); const asked: string[] = [];
+  const sc = scanner((q) => { asked.push(q.document_id); return answer(q, 'passed', q.document_id === bad.id ? 'error' : 'clean'); });
+  const [r1, r2] = await Promise.all([runQueue(sc), runQueue(sc)]);
+  eq([asked.sort(), r1.processed + r2.processed, r1.failed + r2.failed], [[good.id, bad.id].sort(), 1, 1], 'each document inspected once: one released, one to retry');
   eq([state(good.id), state(bad.id)], ['passed|clean|careers-cv|t|-', 'pending|failed|careers-cv-quarantine|f|scanner_error'], 'states');
-  eq((await inspectPendingDocuments(h)).processed, 0, 'the failed scan waits for its back-off; nothing is processed twice');
+  const again = await runQueue(sc); eq([again.waiting, again.processed, again.failed, asked.length], [0, 0, 0, 2], 'the failed scan waits for its back-off; nothing is processed twice');
 });
 await check('D06 [mock scanner] a partial result or an interrupted release is picked up again; a re-used quarantine location is swept', async () => {
-  sql(`update public.careers_application_documents set scan_next_attempt_at=now()+interval '1 day' where released_at is null`, 'service_role');
+  park();
   const partial = await submitted('D06 partial'), stuck = await submitted('D06 stuck'); let calls = 0;
   eq(await processDocument(docDeps(scanner((q) => answer(q, 'error', 'clean'))), partial), 'retry', 'inspection missing');
   const failing: Store = { download: (b, p, m) => store.download(b, p, m), remove: (b, p) => store.remove(b, p), signUpload: (b, p) => store.signUpload(b, p),
     put: async (b, p, bytes) => { await store.put(b, p, bytes.subarray(0, 10)); throw new Error('interrupted'); } };   // leaves a broken copy behind
   let threw = false; try { await processDocument({ ...docDeps(scanner((q) => answer(q))), store: failing }, stuck); } catch { threw = true; }
   eq([threw, state(partial.id), state(stuck.id), inBuckets(stuck.storage_path)], [true, 'pending|failed|careers-cv-quarantine|f|scanner_error', 'passed|clean|careers-cv-quarantine|f|-', [true, true]], 'states before the queue runs');
-  sql(`update public.careers_application_documents set scan_status='pending', scan_next_attempt_at=now() where id='${partial.id}'`, 'service_role');   // queued again, as the next run would after the back-off
-  const h = { ...docDeps(scanner((q) => { calls += 1; return answer(q); })), nowMs: () => Date.now() };
-  const r = await inspectPendingDocuments(h);
-  eq([r.processed, r.failed, calls, state(partial.id), state(stuck.id), inBuckets(partial.storage_path), inBuckets(stuck.storage_path)], [2, 0, 1, 'passed|clean|careers-cv|t|-', 'passed|clean|careers-cv|t|-', [false, true], [false, true]], 'both released; the scanner was asked once');
+  sql(`update public.careers_application_documents set scan_status='pending', scan_next_attempt_at=now() where id='${partial.id}'; update public.careers_application_documents set scan_next_attempt_at=now() where id='${stuck.id}'`, 'service_role');   // both due again, as after their back-off
+  const r = await runQueue(scanner((q) => { calls += 1; return answer(q); }));
+  eq([r.released + r.processed, r.failed, calls, state(partial.id), state(stuck.id), inBuckets(partial.storage_path), inBuckets(stuck.storage_path)], [2, 0, 1, 'passed|clean|careers-cv|t|-', 'passed|clean|careers-cv|t|-', [false, true], [false, true]], 'both released; the interrupted release was completed by the poll, without the worker, which was asked once');
   eq(await sha256Hex(store.objects.get(`careers-cv/${stuck.storage_path}`)!), stuck.sha256, 'the broken copy was replaced by the verified bytes');
   // after release the old quarantine location is written again through the still-valid signed address
   store.objects.set(`careers-cv-quarantine/${stuck.storage_path}`, pdf('late upload after release'));
@@ -540,11 +578,8 @@ await check('R08 a privacy notice that takes effect during the wait for the emai
 
 // ---------------------------------------------------------------------------------------------------------------
 // Stage 4.2B: private inspection service integration, identity token, caller address. Fictional data only.
-const { generateKeyPairSync, createVerify } = await import('node:crypto');
 const { readFileSync, existsSync } = await import('node:fs');
 const { trustedCallerAddress } = await import('../../../supabase/staged-functions/_shared/careers/address.ts');
-const { googleIdToken } = await import('../../../supabase/staged-functions/_shared/careers/google.ts');
-const { httpScanner } = await import('../../../supabase/staged-functions/_shared/careers/scanner.ts');
 const hdr = (h: Record<string, string>) => (n: string) => h[n] ?? null;
 
 await check('S01 caller address: only a valid platform header counts; missing, malformed or spoofed values give no address (request refused)', async () => {
@@ -562,35 +597,6 @@ await check('S01 caller address: only a valid platform header counts; missing, m
   eq([/headers\.get\(['"]x-forwarded-for['"]\)/.test(src), /if \(!ip\) \{.*status: 503/.test(src), src.indexOf('if (!ip)') < src.indexOf('req.body?.getReader()')], [false, true, true], 'the endpoint refuses before reading the body and never reads x-forwarded-for');
 });
 
-const sa = generateKeyPairSync('rsa', { modulusLength: 2048 });   // generated for this run only; never a real credential
-const saJson = JSON.stringify({ type: 'service_account', private_key_id: 'test-key-id', client_email: 'careers-scanner-invoker@fictional-project.iam.gserviceaccount.com', token_uri: 'https://attacker.invalid/token',
-  private_key: sa.privateKey.export({ type: 'pkcs8', format: 'pem' }) });
-const AUD = 'https://careers-scanner-abc123-uk.a.run.app';
-const fakeIdToken = (aud: string, exp: number) => `${Buffer.from('{"alg":"RS256"}').toString('base64url')}.${Buffer.from(JSON.stringify({ aud, exp })).toString('base64url')}.c2ln`;
-await check('S02 [mock Google endpoint, real signing] identity token: five-minute signed assertion for one audience, fixed token address, cached, refreshed, and every failure is a refusal without detail', async () => {
-  let calls = 0, now = 1_800_000_000_000; const seen: Array<{ url: string; claims: Record<string, unknown>; verified: boolean; grant: string | null }> = [];
-  const google = (async (url: string | URL | Request, init?: RequestInit) => {
-    calls += 1; const body = init!.body as URLSearchParams; const assertion = body.get('assertion')!; const [h, c, sig] = assertion.split('.') as [string, string, string];
-    const v = createVerify('RSA-SHA256'); v.update(`${h}.${c}`);
-    seen.push({ url: String(url), claims: JSON.parse(Buffer.from(c, 'base64url').toString()), verified: v.verify(sa.publicKey, Buffer.from(sig, 'base64url')), grant: body.get('grant_type') });
-    return new Response(JSON.stringify({ id_token: fakeIdToken(AUD, Math.floor(now / 1000) + 3600) }), { status: 200 });
-  }) as typeof fetch;
-  const token = googleIdToken(saJson, AUD, google, () => now);
-  const t1 = await token(), t2 = await token(); const first = seen[0]!;
-  eq([calls, t1 === t2, first.url, first.verified, first.grant, first.claims['aud'], first.claims['target_audience'], first.claims['iss'], first.claims['sub'], (first.claims['exp'] as number) - (first.claims['iat'] as number)],
-    [1, true, 'https://oauth2.googleapis.com/token', true, 'urn:ietf:params:oauth:grant-type:jwt-bearer', 'https://oauth2.googleapis.com/token', AUD, 'careers-scanner-invoker@fictional-project.iam.gserviceaccount.com', 'careers-scanner-invoker@fictional-project.iam.gserviceaccount.com', 300], 'assertion');
-  now += 56 * 60_000; await token(); eq(calls, 2, 'refreshed five minutes before expiry');
-  const fails: Array<[string, () => Promise<string>]> = [
-    ['token endpoint refuses', googleIdToken(saJson, AUD, (async () => new Response('{"error":"invalid_grant","error_description":"secret detail"}', { status: 400 })) as typeof fetch)],
-    ['token endpoint unreachable', googleIdToken(saJson, AUD, (async () => { throw new Error('network down'); }) as typeof fetch)],
-    ['token for another audience', googleIdToken(saJson, AUD, (async () => new Response(JSON.stringify({ id_token: fakeIdToken('https://other.a.run.app', 4_000_000_000) }))) as typeof fetch)],
-    ['expired token returned', googleIdToken(saJson, AUD, (async () => new Response(JSON.stringify({ id_token: fakeIdToken(AUD, 1) }))) as typeof fetch)],
-    ['access token instead of identity token', googleIdToken(saJson, AUD, (async () => new Response(JSON.stringify({ access_token: 'ya29.x' }))) as typeof fetch)],
-    ['key is not JSON', googleIdToken('not json', AUD, google)], ['key without private key', googleIdToken(JSON.stringify({ client_email: 'a@b.iam.gserviceaccount.com' }), AUD, google)],
-    ['key of a non-service account', googleIdToken(saJson.replace('.iam.gserviceaccount.com', '.example.invalid'), AUD, google)], ['audience is not an https origin', googleIdToken(saJson, 'http://x.run.app/path', google)]];
-  for (const [name, f] of fails) { let msg = ''; try { await f(); msg = 'returned a token'; } catch (e) { msg = (e as Error).message; } eq(msg, 'scanner_auth_unavailable', name); }
-});
-
 await check('S03 [mock scanner] an answer that is old, post-dated, undated or without a signature version is never accepted as clean', async () => {
   const variants: Array<[string, Scanner, string]> = [
     ['answer produced an hour ago (replayed)', scanner((q) => answer(q, 'passed', 'clean', { processed_at: new Date(Date.now() - 3600_000).toISOString() })), 'pending|failed'],
@@ -604,39 +610,141 @@ await check('S03 [mock scanner] an answer that is old, post-dated, undated or wi
   const ok = await submitted('S03 just under 48 h'); eq(await processDocument(docDeps(scanner((q) => answer(q, 'passed', 'clean', { malware_scan: { result: 'clean', engine: 'ClamAV/1.5.5', signatures: sigs(47.9, '28215') } }))), ok), 'released', '47.9 hours is still accepted');
 });
 
-await check('S04 [mock transport] the call carries bytes, checksum and two opaque identifiers only; refused, unauthenticated, slow or cold services release nothing and consume no extra attempt', async () => {
-  const d = await submitted('S04 transport'); const sent: Array<{ url: string; headers: Record<string, string>; size: number; method: string }> = [];
-  const transport = (status: number, body: (h: Record<string, string>) => unknown) => (async (url: string | URL | Request, init?: RequestInit) => {
-    const h = init!.headers as Record<string, string>; sent.push({ url: String(url), headers: h, size: init!.body ? (init!.body as Uint8Array).length : 0, method: init!.method! });
-    return new Response(JSON.stringify(body(h)), { status });
-  }) as typeof fetch;
-  const reply = (h: Record<string, string>) => answer({ request_id: h['X-Request-Id']!, document_id: h['X-Document-Id']!, sha256: h['X-Content-Sha256']!, size_bytes: d.size_bytes, bytes: new Uint8Array() });
-  for (const [name, status] of [['platform refuses the caller (unauthenticated)', 401], ['platform refuses the caller (not permitted)', 403], ['service busy', 429], ['service warming up', 503], ['service error', 500]] as Array<[string, number]>) {
-    // 429 and 503 are the service saying it cannot work right now (busy, loading, signatures unusable): nothing is recorded and no attempt is counted.
-    const own = status === 429 || status === 503;
-    const x = await submitted(`S04 ${name}`); eq([await processDocument(docDeps(httpScanner(AUD, async () => 'tok', transport(status, () => ({ error: 'x' })))), x), state(x.id), inBuckets(x.storage_path)],
-      [own ? 'deferred' : 'retry', own ? 'pending|pending|careers-cv-quarantine|f|-' : 'pending|failed|careers-cv-quarantine|f|scanner_error', [true, false]], name);
-  }
-  const noToken = await submitted('S04 no token'); let reached = 0;
-  eq([await processDocument(docDeps(httpScanner(AUD, async () => { throw new Error('scanner_auth_unavailable'); }, (async () => { reached += 1; return new Response('{}'); }) as typeof fetch)), noToken), state(noToken.id), reached], ['retry', 'pending|failed|careers-cv-quarantine|f|scanner_error', 0], 'no identity token: the document is never sent');
-  sent.length = 0; eq(await processDocument(docDeps(httpScanner(AUD, async () => 'tok', transport(200, reply))), d), 'released', 'a complete answer through the transport');
-  const call0 = sent[0]!; const names = Object.keys(call0.headers).sort();
-  eq([call0.url, call0.method, call0.size, names, call0.headers['Authorization'], call0.headers['X-Document-Id'], call0.headers['X-Content-Sha256'], JSON.stringify(call0).includes('CV.pdf'), JSON.stringify(call0).includes('example.invalid')],
-    [`${AUD}/v1/inspect`, 'POST', d.size_bytes, ['Authorization', 'Content-Type', 'X-Content-Sha256', 'X-Document-Id', 'X-Request-Id'], 'Bearer tok', d.id, d.sha256, false, false], 'request');
-  // cold service: the queue waits for readiness and, without it, touches nothing
-  const cold = await submitted('S04 cold'); const before = sql(`select scan_attempts||'|'||scan_next_attempt_at from public.careers_application_documents where id='${cold.id}'`); let inspected = 0;
-  const notReady = httpScanner(AUD, async () => 'tok', (async (url: string | URL | Request) => { if (String(url).endsWith('/readyz')) return new Response('{"ready":false,"error":"warming"}', { status: 503 }); inspected += 1; return new Response('{}'); }) as typeof fetch, 1000, 300);
-  const r = await inspectPendingDocuments({ ...docDeps(notReady), nowMs: () => Date.now() });
-  eq([r.processed, r.failed, inspected, sql(`select scan_attempts||'|'||scan_next_attempt_at from public.careers_application_documents where id='${cold.id}'`), state(cold.id)], [0, 0, 0, before, 'pending|pending|careers-cv-quarantine|f|-'], 'service not ready');
-  const denied = httpScanner(AUD, async () => 'tok', (async () => new Response('', { status: 403 })) as typeof fetch, 1000, 5000); const t0 = Date.now();
-  eq([await denied.warm!(), Date.now() - t0 < 1000], [false, true], 'a refusal ends the wait at once');
-  const ready = httpScanner(AUD, async () => 'tok', (async (url: string | URL | Request, init?: RequestInit) => String(url).endsWith('/readyz') ? new Response('{"ready":true}') : transport(200, reply)(url, init)) as typeof fetch);
-  eq(await ready.warm!(), true, 'ready');
+// ---------------------------------------------------------------------------------------------------------------
+// Revision 3: keyless pull (lease, ticket, result). REAL: database, backend logic. MOCK: worker, file store. The worker's
+// identity is taken as given here; verification of Google identity tokens is tested in scanner_contract.ts.
+const lease = async (d: { id: string }, o: { nowMs?: () => number } = {}) => { const l = await P.leaseDocument(pullDeps(o), WORKER, await qrow(d.id)); if (!l) throw new Error('not leased'); return l; };
+const submit = (body: Record<string, unknown>, o: { nowMs?: () => number; store?: Store } = {}, who: Identity = WORKER) => P.submitResult(pullDeps(o), who, body);
+const good = (l: P.LeasedDocument, pi = 'passed', ms = 'clean') => ({ ticket: l.ticket, response: answer(reqOf(l), pi, ms) });
+const attemptsOf = (id: string) => sql(`select scan_attempts from public.careers_application_documents where id='${id}'`);
+const lockOf = (id: string) => sql(`select coalesce(scan_locked_until::text,'-') from public.careers_application_documents where id='${id}'`);
+const due = (...ids: string[]) => sql(`update public.careers_application_documents set scan_next_attempt_at=now() where id in (${ids.map((i) => `'${i}'`).join(',')})`, 'service_role');
+const expireLease = (id: string) => sql(`update public.careers_application_documents set scan_locked_until=now()-interval '1 second', scan_next_attempt_at=now() where id='${id}'`, 'service_role');
+const failingPut: Store = { download: (x, p, m) => store.download(x, p, m), remove: (x, p) => store.remove(x, p), signUpload: (x, p) => store.signUpload(x, p), put: async () => { throw new Error('interrupted'); } };
+const stuckDoc = async (text: string) => { const d = await submitted(text); try { await processDocument({ scanner: scanner((q) => answer(q)), store: failingPut }, d); } catch { /* pair stored, release interrupted */ } eq(state(d.id), 'passed|clean|careers-cv-quarantine|f|-', `${text}: pair stored`); return d; };
+const erase = (d: { id: string; application_id: string }) => { sql(`insert into public.careers_erasure_log(application_id,scope,reason) values('${d.application_id}','anonymized','data_request'); update public.careers_application_documents set deleted_at=now() where id='${d.id}'`, 'service_role'); sql(`update public.careers_applications set anonymized_at=now() where id='${d.application_id}'`); };
+
+await check('P01 [mock worker] concurrent lease requests: every waiting document is leased exactly once; a lease names one document, one request, checksum, size, expiry, one short-lived link to that quarantined file, and a ticket', async () => {
+  park(); const docs = []; for (let i = 0; i < 6; i++) docs.push(await submitted(`P01 ${i}`));
+  const got = (await Promise.all(Array.from({ length: 12 }, () => P.leaseNext(pullDeps(), WORKER)))).map((a) => a.body['document'] as P.LeasedDocument | null).filter((x): x is P.LeasedDocument => !!x);
+  eq([got.length, got.map((l) => l.document_id).sort(), new Set(got.map((l) => l.ticket)).size, new Set(got.map((l) => l.request_id)).size, (await P.leaseNext(pullDeps(), WORKER)).body['document']], [6, docs.map((d) => d.id).sort(), 6, 6, null], 'twelve requests at once, six documents');
+  const l = got[0]!, link = store.links.find((x) => x.url === l.download_url)!, src = docs.find((d) => d.id === l.document_id)!;
+  eq([Object.keys(l).sort(), link.bucket, link.seconds, link.path === src.storage_path, l.sha256 === src.sha256, l.size_bytes === src.size_bytes, Math.round((Date.parse(l.lease_expires_at) - Date.now()) / 10_000)],
+    [['document_id', 'download_url', 'lease_expires_at', 'request_id', 'sha256', 'size_bytes', 'ticket'], 'careers-cv-quarantine', 120, true, true, true, 30], 'the lease and its link (120 s, quarantine bucket, this file; lease 300 s)');
+  const one = await submitted('P01 one'); const rs = await Promise.all(Array.from({ length: 8 }, async () => P.leaseDocument(pullDeps(), WORKER, await qrow(one.id))));
+  eq(rs.filter(Boolean).length, 1, 'eight simultaneous leases of one document');
+});
+await check('P02 [mock worker] duplicate and replayed results: a ticket is accepted once; a second copy, a late copy and an answer for another lease change nothing', async () => {
+  const a = await submitted('P02 a'), la = await lease(a), body = good(la);
+  const [x, y] = await Promise.all([submit(body), submit(body)]);
+  eq([[outcomeOf(x), outcomeOf(y)].sort(), state(a.id), outcomeOf(await submit(body))], [['409 lease_not_current', 'released'], 'passed|clean|careers-cv|t|-', '409 lease_not_current'], 'the same result twice at once, then again');
+  const b = await submitted('P02 b'), lb = await lease(b);
+  eq([outcomeOf(await submit(good(lb, 'rejected', 'clean'))), outcomeOf(await submit(good(lb))), state(b.id), inBuckets(b.storage_path)], ['blocked', '409 lease_not_current', 'rejected|clean|careers-cv-quarantine|f|-', [true, false]], 'a positive result replayed after the rejection of the same lease');
+  const c = await submitted('P02 c'), d = await submitted('P02 d'), lc = await lease(c), ld = await lease(d);
+  eq([outcomeOf(await submit({ ticket: lc.ticket, response: answer(reqOf(ld)) })), state(c.id), state(d.id)], ['retry', 'pending|failed|careers-cv-quarantine|f|scanner_error', 'pending|pending|careers-cv-quarantine|f|-'], 'an answer for another lease under this ticket is not a result');
+  eq(outcomeOf(await submit(good(ld))), 'released', 'the other lease is unaffected');
+});
+await check('P03 [mock worker] expired and superseded leases: a result after the lease ended is refused; once the document is leased again only the new ticket counts', async () => {
+  const a = await submitted('P03'), l1 = await lease(a);
+  eq([outcomeOf(await submit(good(l1), { nowMs: () => Date.now() + 301_000 })), state(a.id), attemptsOf(a.id)], ['409 lease_expired', 'pending|pending|careers-cv-quarantine|f|-', '0'], 'after 301 seconds');
+  expireLease(a.id); const l2 = await lease(a);
+  eq([outcomeOf(await submit(good(l1))), state(a.id)], ['409 lease_not_current', 'pending|pending|careers-cv-quarantine|f|-'], 'the first ticket after a second lease');
+  eq([outcomeOf(await submit(good(l2))), state(a.id), lockOf(a.id)], ['released', 'passed|clean|careers-cv|t|-', '-'], 'the current ticket');
+});
+await check('P04 [mock worker] a valid identity alone records nothing: without the unaltered ticket of its own lease, issued by this backend to this identity, every result is refused', async () => {
+  const a = await submitted('P04'), l = await lease(a), parts = l.ticket.split('.') as [string, string, string];
+  const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString()) as unknown[]; payload[2] = 'f'.repeat(64);
+  const lse = { ...reqOf(l), lease_expires_at: l.lease_expires_at, subject: WORKER.sub };
+  const bad: Array<[string, unknown, Identity]> = [['no ticket', undefined, WORKER], ['not a ticket', 'v1.x.y', WORKER], ['last character changed', l.ticket.slice(0, -1) + (l.ticket.endsWith('A') ? 'B' : 'A'), WORKER],
+    ['checksum inside the ticket changed', `v1.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.${parts[2]}`, WORKER], ['signed with another key', await P.signTicket('another-secret-0123456789-0123456789-0123456789', lse), WORKER],
+    ['ticket of this lease presented by another identity', l.ticket, { sub: '999999999999', email: 'other@fictional-project.iam.gserviceaccount.com' }], ['a ticket this backend issued to another identity', await P.signTicket(TICKET_SECRET, { ...lse, subject: '999999999999' }), WORKER]];
+  for (const [name, ticket, who] of bad) eq(outcomeOf(await submit({ ticket, response: answer(reqOf(l)) }, {}, who)), '403 ticket_invalid', name);
+  for (const [name, body] of [['result and failure together', { ticket: l.ticket, response: answer(reqOf(l)), failure: 'download_failed' }], ['neither', { ticket: l.ticket }], ['unknown failure code', { ticket: l.ticket, failure: 'released' }]] as Array<[string, Record<string, unknown>]>) eq(outcomeOf(await submit(body)), '400 malformed', name);
+  eq([state(a.id), attemptsOf(a.id), inBuckets(a.storage_path)], ['pending|pending|careers-cv-quarantine|f|-', '0', [true, false]], 'nothing recorded');
+  eq(outcomeOf(await submit(good(l))), 'released', 'the lease itself was not consumed by the refused attempts');
+});
+await check('P05 [mock worker] checksum: the worker\'s word that the file differs is verified here; bytes changed in quarantine are blocked whenever they are noticed, and never reach the staff bucket', async () => {
+  const a = await submitted('P05 a'), la = await lease(a);
+  eq([outcomeOf(await submit({ ticket: la.ticket, failure: 'checksum_mismatch' })), state(a.id), attemptsOf(a.id)], ['retry', 'pending|failed|careers-cv-quarantine|f|scanner_error', '1'], 'reported as changed but intact: one attempt counted, not blocked');
+  const b = await submitted('P05 b'), lb = await lease(b); store.objects.set(`careers-cv-quarantine/${b.storage_path}`, pdf('P05 swapped b'));
+  eq([outcomeOf(await submit({ ticket: lb.ticket, failure: 'download_failed' })), state(b.id)], ['blocked', 'pending|failed|careers-cv-quarantine|f|checksum_mismatch'], 'really changed, whatever the worker reports');
+  const c = await submitted('P05 c'), lc = await lease(c); store.objects.set(`careers-cv-quarantine/${c.storage_path}`, pdf('P05 swapped c'));
+  eq([outcomeOf(await submit(good(lc))), state(c.id), inBuckets(c.storage_path)], ['blocked', 'pending|failed|careers-cv-quarantine|f|checksum_mismatch', [true, false]], 'changed after a positive inspection, before release: the stored pair is withdrawn');
+});
+await check('P06 [mock worker] interruption and recovery: a lease that ends without a result counts one attempt and the document waits for its back-off; its late result is refused; after five interruptions it is not queued again', async () => {
+  park(); const a = await submitted('P06 a'), l = await lease(a); expireLease(a.id);
+  const n = await P.leaseNext(pullDeps(), WORKER);
+  eq([n.body['document'], state(a.id), attemptsOf(a.id), lockOf(a.id), outcomeOf(await submit(good(l)))], [null, 'pending|failed|careers-cv-quarantine|f|scanner_error', '1', '-', '409 lease_not_current'], 'abandoned lease');
+  due(a.id); const r = await runQueue(scanner((q) => answer(q))); eq([r.processed, state(a.id)], [1, 'passed|clean|careers-cv|t|-'], 'queued again and released by a complete inspection');
+  const b = await submitted('P06 b');
+  for (let i = 0; i < 5; i++) { due(b.id); await P.poll(pullDeps()); const lb = (await P.leaseNext(pullDeps(), WORKER)).body['document'] as P.LeasedDocument | null; eq(lb?.document_id, b.id, `lease ${i + 1}`); expireLease(b.id); await P.leaseNext(pullDeps(), WORKER); }
+  due(b.id); const p = await P.poll(pullDeps());
+  eq([attemptsOf(b.id), p.body['waiting'], state(b.id), (await P.leaseNext(pullDeps(), WORKER)).body['document']], ['5', 0, 'pending|failed|careers-cv-quarantine|f|scanner_error', null], 'five interrupted attempts: stays failed in quarantine');
+});
+await check('P07 [mock worker] erasure during processing: a result for an erased document is refused, an interrupted release of an erased document is never completed, nothing reaches the staff bucket', async () => {
+  const a = await submitted('P07 a'), l = await lease(a); erase(a);
+  eq([outcomeOf(await submit(good(l))), inBuckets(a.storage_path)[1], sql(`select released_at is null from public.careers_application_documents where id='${a.id}'`)], ['409 lease_not_current', false, 't'], 'erased between lease and result');
+  const b = await stuckDoc('P07 b'); erase(b);
+  eq([await P.completeStored(pullDeps(), await qrow(b.id)), inBuckets(b.storage_path)[1]], ['not_leased', false], 'erased between the stored results and the release');
+  park(); due(a.id, b.id); const p = await P.poll(pullDeps()); eq([p.body['waiting'], p.body['released'], (await P.leaseNext(pullDeps(), WORKER)).body['document']], [0, 0, null], 'erased documents are not in the queue');
+});
+await check('P08 [mock worker] attempt ceiling (database, Migration D): after 12 counted attempts no new pair is stored and nothing is queued again; a negative result is still recorded', async () => {
+  park(); const a = await submitted('P08 a'); sql(`update public.careers_application_documents set scan_attempts=12 where id='${a.id}'`);
+  const la = await lease(a);
+  eq([outcomeOf(await submit(good(la))), state(a.id), inBuckets(a.storage_path)], ['retry', 'pending|failed|careers-cv-quarantine|f|attempts_exhausted', [true, false]], 'a complete positive inspection at the ceiling');
+  due(a.id); const p = await P.poll(pullDeps()); eq([p.body['waiting'], state(a.id).split('|')[1], (await P.leaseNext(pullDeps(), WORKER)).body['document']], [0, 'failed', null], 'not queued again');
+  const b = await submitted('P08 b'); sql(`update public.careers_application_documents set scan_attempts=12 where id='${b.id}'`); const lb = await lease(b);
+  eq([outcomeOf(await submit(good(lb, 'passed', 'infected'))), state(b.id)], ['blocked', 'passed|infected|careers-cv-quarantine|f|-'], 'an infection at the ceiling');
+});
+await check('P09 [mock worker] controlled release: only this backend releases, only a pair younger than 24 hours, at most two interrupted releases per poll; an older pair needs a fresh inspection and the database refuses it whatever this code believes', async () => {
+  park(); const s1 = await stuckDoc('P09 1'), s2 = await stuckDoc('P09 2'), s3 = await stuckDoc('P09 3'); due(s1.id, s2.id, s3.id);
+  const p1 = await P.poll(pullDeps()), p2 = await P.poll(pullDeps());
+  eq([p1.body, p2.body, [s1, s2, s3].map((d) => state(d.id))], [{ ok: true, waiting: 0, released: 2 }, { ok: true, waiting: 0, released: 1 }, Array(3).fill('passed|clean|careers-cv|t|-')], 'three interrupted releases: two, then one, without any worker');
+  const old = await stuckDoc('P09 old'); sql(`set session_replication_role=replica; update public.careers_application_documents set inspected_at=now()-interval '25 hours', scanned_at=now()-interval '25 hours' where id='${old.id}'`); due(old.id);
+  const p3 = await P.poll(pullDeps()); eq([p3.body, inBuckets(old.storage_path)], [{ ok: true, waiting: 1, released: 0 }, [true, false]], 'a 25-hour-old pair is not released; it waits for the worker');
+  eq([await P.completeStored(pullDeps(), await qrow(old.id)), inBuckets(old.storage_path), state(old.id)], ['retry', [true, false], 'passed|clean|careers-cv-quarantine|f|-'], 'forced past this code\'s own check: the database refuses the release and no copy stays in the staff bucket');
+  due(old.id); const r = await runQueue(scanner((q) => answer(q))); eq([r.processed, state(old.id), inBuckets(old.storage_path)], [1, 'passed|clean|careers-cv|t|-', [false, true]], 'released after a fresh complete inspection');
+});
+await check('P10 [mock identity check] the endpoint: without a verified identity every request gets the answer of a missing function and nothing is read or written; an empty queue writes nothing; logs carry identifiers and codes only', async () => {
+  park(); const fp = () => sql(`select md5(coalesce(string_agg(d::text, '|' order by d.id),'')) from public.careers_application_documents d`);
+  const verify = async (t: unknown) => { if (t !== 'good.token.value') throw Object.assign(new Error('refused'), { code: 'signature' }); return WORKER; };
+  const H = async (o: { auth?: string | null; method?: string; body?: unknown }) => { let read = 0; const a = await P.handleScanner({ method: o.method ?? 'POST', authorization: o.auth === undefined ? 'Bearer good.token.value' : o.auth,
+    body: async () => { read += 1; if (o.body === undefined) throw new Error('unreadable'); return o.body; } }, { ...pullDeps(), verify }); return [a.status, a.body, read]; };
+  const before = fp();
+  for (const auth of [null, '', 'Basic abc', 'Bearer', 'Bearer bad.token.value', 'bearer good.token.value', 'Bearer good.token.value extra', 'Bearer good.token.value\n']) eq(await H({ auth, body: { action: 'lease' } }), [404, { ok: false }, 0], `refused: ${JSON.stringify(auth)}`);
+  eq(await H({ method: 'GET', body: { action: 'lease' } }), [404, { ok: false }, 0], 'GET');
+  eq([(await H({}))[0], (await H({ body: [] }))[0], (await H({ body: { action: 'release' } }))[0], (await H({ body: { action: 'result' } }))[1]], [400, 400, 400, { ok: false, code: 'ticket_invalid' }], 'malformed requests of the verified worker');
+  eq([await H({ body: { action: 'poll' } }), await H({ body: { action: 'lease' } }), fp()], [[200, { ok: true, waiting: 0, released: 0 }, 1], [200, { ok: true, document: null }, 1], before], 'empty queue: nothing written');
+  const a = await submitted('P10'); pullLog.length = 0;
+  const polled = await H({ body: { action: 'poll' } }), leased = await H({ body: { action: 'lease' } }), l = (leased[1] as { document: P.LeasedDocument }).document;
+  eq([polled[1], await H({ body: { action: 'result', ...good(l) } }), state(a.id)], [{ ok: true, waiting: 1, released: 0 }, [200, { ok: true, outcome: 'released' }, 1], 'passed|clean|careers-cv|t|-'], 'poll, lease, result');
+  const logs = pullLog.join('\n'); eq([logs.includes(l.ticket), logs.includes(l.download_url), /token=|example\.invalid|CV\.pdf|Bearer/.test(logs), logs.includes(a.id)], [false, false, false, true], 'log contents');
 });
 
-const REAL = process.env['REAL_SCANNER_URL'], CORPUS = process.env['SCANNER_CORPUS'];
-if (REAL && CORPUS && existsSync(CORPUS)) {
-  const real = httpScanner(REAL, async () => 'local-test-no-platform-authentication');
+// ---- The REAL worker (Python, qpdf + ClamAV) against this backend over HTTP. MOCK: Google (metadata server and key
+//      endpoint are local stand-ins; the token is signed with a key made for this run), file store. Database real.
+const { generateKeyPairSync, createSign } = await import('node:crypto');
+const ENV = process.env, CORPUS = ENV['SCANNER_CORPUS'];
+if (ENV['SCANNER_DIR'] && CORPUS && existsSync(CORPUS) && ENV['SCANNER_SIGNATURES'] && ENV['SCANNER_CLAMD'] && ENV['SCANNER_FRESHCLAM']) {
+  const kp = generateKeyPairSync('rsa', { modulusLength: 2048 }), jwk = { ...kp.publicKey.export({ format: 'jwk' }), kid: 'local-test-key', alg: 'RS256', use: 'sig' };
+  let published = true, verify: (t: unknown) => Promise<Identity>, tokens = 0;
+  const mint = (aud: string) => { const now = Math.floor(Date.now() / 1000), body = `${b64(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid: 'local-test-key' }))}.${b64(JSON.stringify({ iss: 'https://accounts.google.com', aud, azp: WORKER.sub, sub: WORKER.sub, email: WORKER.email, email_verified: true, iat: now, exp: now + 3600 }))}`;
+    tokens += 1; return `${body}.${createSign('RSA-SHA256').update(body).sign(kp.privateKey).toString('base64url')}`; };
+  const keyEndpoint = (async () => (published ? new Response(JSON.stringify({ keys: [jwk] }), { headers: { 'cache-control': 'public, max-age=3600' } }) : new Response('{}', { status: 503 }))) as unknown as typeof fetch;
+  const http = Bun.serve({ port: 0, hostname: '127.0.0.1', idleTimeout: 120, async fetch(req) {
+    const u = new URL(req.url);
+    if (u.pathname.startsWith('/computeMetadata/')) return req.headers.get('metadata-flavor') === 'Google' ? new Response(mint(u.searchParams.get('audience') ?? ''), { headers: { 'Metadata-Flavor': 'Google' } }) : new Response('', { status: 403 });
+    if (u.pathname === '/functions/v1/careers-scanner') { const r = await P.handleScanner({ method: req.method, authorization: req.headers.get('authorization'), body: () => readBoundedJson(req) }, { ...pullDeps(), verify }); return new Response(JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } }); }
+    const link = store.links.find((x) => x.url === req.url), bytes = link ? store.objects.get(`${link.bucket}/${link.path}`) : undefined;
+    return bytes ? new Response(bytes as BodyInit, { headers: { 'Content-Type': 'application/pdf' } }) : new Response('{}', { status: link ? 404 : 403 });
+  } });
+  const origin = `http://127.0.0.1:${http.port}`, AUD = `${origin}/functions/v1/careers-scanner`, PORT = 20000 + Math.floor(Math.random() * 20000); store.linkBase = origin;
+  const fresh = (audience = AUD) => googleVerifier({ audience, subject: WORKER.sub, email: WORKER.email }, keyEndpoint); verify = fresh();
+  const { mkdtempSync } = await import('node:fs'); const runDir = mkdtempSync('/tmp/e2e-scanner-');
+  const proc = Bun.spawn(['python3', '-m', 'app.server'], { cwd: ENV['SCANNER_DIR'], stdout: Bun.file(`${runDir}/service.log`), stderr: 'inherit', env: { PATH: ENV['PATH'] ?? '', LD_LIBRARY_PATH: ENV['LD_LIBRARY_PATH'] ?? '', PORT: String(PORT), SCANNER_DB_DIR: ENV['SCANNER_SIGNATURES'],
+    SCANNER_RUN_DIR: `${runDir}/r`, SCANNER_CLAMD_BIN: ENV['SCANNER_CLAMD'], SCANNER_FRESHCLAM_BIN: ENV['SCANNER_FRESHCLAM'], SCANNER_UPDATE_SIGNATURES: '0', SCANNER_BACKEND_URL: AUD, SCANNER_TEST_LOCAL_BACKEND: '1', GCE_METADATA_HOST: `127.0.0.1:${http.port}` } });
+  for (let i = 0; i < 100; i++) { try { await fetch(`http://127.0.0.1:${PORT}/`); break; } catch { await new Promise((r) => setTimeout(r, 100)); } }
+  const run = async () => { const r = await fetch(`http://127.0.0.1:${PORT}/v1/run`, { method: 'POST' }); return { status: r.status, ...((await r.json()) as Record<string, unknown>) }; };
   const submitFile = async (path: string) => {
     const bytes = new Uint8Array(readFileSync(`${CORPUS}/${path}`)); const a = await begin('fictional-open', base, bytes); const r = await fin(a);
     if (!r.body['ok']) throw new Error(`${path}: finalize refused ${r.body['code']}`);
@@ -644,30 +752,39 @@ if (REAL && CORPUS && existsSync(CORPUS)) {
     return { id: row[0]!, storage_path: row[1]!, sha256: row[2]!, size_bytes: Number(row[3]), application_id: row[4]!, bytes };
   };
   const engines = (id: string) => sql(`select concat_ws(' || ', inspection_engine, scan_engine, inspection_sha256 = sha256, scan_sha256 = sha256) from public.careers_application_documents where id='${id}'`);
-  const appStatus = (id: string) => sql(`select status from public.careers_applications where id='${id}'`);
-  await check('S05 [REAL scanner: qpdf + ClamAV, local database] the staged backend releases a CV only on the real service\'s two results, byte for byte', async () => {
-    eq(await real.warm!(), true, 'real service ready');
-    for (const f of ['ok/rl-photo-jpeg.pdf', 'ok/scan-gray-jpeg-3p.pdf', 'ok/chromium-a4.pdf', 'ok/near-limit-10mb.pdf']) {
-      const d = await submitFile(f); eq([await processDocument(docDeps(real), d), state(d.id), inBuckets(d.storage_path)], ['released', 'passed|clean|careers-cv|t|-', [false, true]], f);
-      const out = store.objects.get(`careers-cv/${d.storage_path}`)!; eq([out.length, Buffer.compare(Buffer.from(out), Buffer.from(d.bytes))], [d.size_bytes, 0], `${f} released bytes are the submitted bytes`);
-      const e = engines(d.id); if (!/^sync-pdf-policy\/1\.1\.0 qpdf\/[\d.]+ pikepdf\/[\d.]+ \|\| ClamAV\/[\d.]+\/\d+ \|\| t \|\| t$/.test(e)) throw new Error(`${f}: recorded engines "${e}"`);
+  await check('S05 [REAL worker: qpdf + ClamAV; MOCK Google; local database] empty queue starts no engine; documents are pulled, inspected and reported by the real worker and released by the backend only on its two results, byte for byte', async () => {
+    park(); const e0 = await run(); eq([e0['status'], e0['waiting'], e0['engine'], e0['leased']], [200, 0, 'not_started', 0], 'empty queue');
+    const files = ['ok/rl-photo-jpeg.pdf', 'ok/scan-gray-jpeg-3p.pdf', 'ok/chromium-a4.pdf', 'ok/near-limit-10mb.pdf'], docs = []; for (const f of files) docs.push(await submitFile(f));
+    const r = await run(); eq([r['status'], r['engine'], r['leased'], r['reported'], r['unreported']], [200, 'ready', 4, 4, 0], 'run');
+    for (const [i, d] of docs.entries()) {
+      eq([state(d.id), inBuckets(d.storage_path)], ['passed|clean|careers-cv|t|-', [false, true]], files[i]);
+      const out = store.objects.get(`careers-cv/${d.storage_path}`)!; eq([out.length, Buffer.compare(Buffer.from(out), Buffer.from(d.bytes))], [d.size_bytes, 0], `${files[i]} released bytes are the submitted bytes`);
+      const e = engines(d.id); if (!/^sync-pdf-policy\/1\.1\.0 qpdf\/[\d.]+ pikepdf\/[\d.]+ \|\| ClamAV\/[\d.]+\/\d+ \|\| t \|\| t$/.test(e)) throw new Error(`${files[i]}: recorded engines "${e}"`);
     }
   });
-  await check('S06 [REAL scanner] prohibited content, the antivirus test string, and bytes changed after submission stay in quarantine; the application itself is kept', async () => {
+  await check('S06 [REAL worker] prohibited content, the antivirus test string and bytes changed in quarantine stay in quarantine; the application itself is kept; a second run changes nothing; overlapping runs release one copy', async () => {
     const cases: Array<[string, string]> = [['bad/javascript--openaction.pdf', 'rejected|clean'], ['bad/embedded_file--attachment.pdf', 'rejected|clean'], ['bad/encrypted--user-password.pdf', 'rejected|clean'],
       ['bad/interactive_form--text-field.pdf', 'rejected|clean'], ['malware/eicar-in-plain-stream.pdf', 'passed|infected'], ['malware/eicar-attached-uncompressed.pdf', 'rejected|infected']];
-    for (const [f, expected] of cases) {
-      const d = await submitFile(f); eq([await processDocument(docDeps(real), d), state(d.id).split('|').slice(0, 4).join('|'), inBuckets(d.storage_path), appStatus(d.application_id)], ['blocked', `${expected}|careers-cv-quarantine|f`, [true, false], 'new'], f);
-      eq(await processDocument(docDeps(real), d), 'blocked', `${f}: a second pass changes nothing`);
-    }
+    park(); const docs = []; for (const [f] of cases) docs.push(await submitFile(f));
     const t = await submitFile('ok/rl-links.pdf'); store.objects.set(`careers-cv-quarantine/${t.storage_path}`, new Uint8Array(readFileSync(`${CORPUS}/bad/javascript--openaction.pdf`)));
-    eq([await processDocument(docDeps(real), t), state(t.id), inBuckets(t.storage_path)], ['blocked', 'pending|failed|careers-cv-quarantine|f|checksum_mismatch', [true, false]], 'bytes swapped in quarantine are never sent for release');
-    const dup = await submitFile('ok/fpdf-text-link.pdf'); sql(`update public.careers_application_documents set scan_next_attempt_at = now() + interval '1 day' where id <> '${dup.id}' and released_at is null`);   // only this document is due
-    const h = { ...docDeps(real), nowMs: () => Date.now() };
-    const [a, b] = await Promise.all([inspectPendingDocuments(h), inspectPendingDocuments(h)]);
-    eq([state(dup.id), [...store.objects.keys()].filter((k) => k.endsWith(dup.storage_path)).length, a.processed + b.processed >= 1], ['passed|clean|careers-cv|t|-', 1, true], 'two queue runs at once: one released copy');
+    const r = await run(); eq([r['status'], r['leased'], r['reported']], [200, 7, 7], 'run');
+    for (const [i, d] of docs.entries()) eq([state(d.id).split('|').slice(0, 4).join('|'), inBuckets(d.storage_path), sql(`select status from public.careers_applications where id='${d.application_id}'`)], [`${cases[i]![1]}|careers-cv-quarantine|f`, [true, false], 'new'], cases[i]![0]);
+    eq([state(t.id), inBuckets(t.storage_path)], ['pending|failed|careers-cv-quarantine|f|checksum_mismatch', [true, false]], 'bytes swapped in quarantine are never inspected for release');
+    const again = await run(); eq([again['waiting'], again['leased']], [0, 0], 'a second run finds nothing');
+    const dup = await submitFile('ok/fpdf-text-link.pdf'); const both = await Promise.all([run(), run()]);
+    eq([both.map((x) => x['status']).sort(), state(dup.id), [...store.objects.keys()].filter((k) => k.endsWith(dup.storage_path)).length], [[200, 429], 'passed|clean|careers-cv|t|-', 1], 'two runs at once');
   });
-} else { console.log('NOT EXECUTED  S05, S06 [REAL scanner]: set REAL_SCANNER_URL and SCANNER_CORPUS'); }
+  await check('S07 [REAL worker, MOCK Google] the backend refuses the real worker when its token cannot be verified (signing keys unavailable, another audience expected): nothing is leased, the document stays pending, the engine is not consulted', async () => {
+    park(); const d = await submitFile('ok/chromium-a4.pdf');
+    published = false; verify = fresh(); const r1 = await run();
+    published = true; verify = fresh('https://another-project.example/functions/v1/careers-scanner'); const r2 = await run();
+    eq([[r1['status'], r1['error'], r1['backend_status'], r1['leased']], [r2['status'], r2['error'], r2['backend_status'], r2['leased']], state(d.id), attemptsOf(d.id)],
+      [[503, 'backend_unavailable', 404, 0], [503, 'backend_unavailable', 404, 0], 'pending|pending|careers-cv-quarantine|f|-', '0'], 'refused twice');
+    verify = fresh(); const r3 = await run(); eq([r3['status'], r3['reported'], state(d.id)], [200, 1, 'passed|clean|careers-cv|t|-'], 'accepted again once the token verifies');
+    const log = readFileSync(`${runDir}/service.log`, 'utf8'); eq([/token=|Bearer|eyJ/.test(log), tokens >= 1], [false, true], 'the worker log carries no token or link');
+  });
+  proc.kill(); http.stop(true);
+} else { console.log('NOT EXECUTED  S05-S07 [REAL worker]: set SCANNER_DIR, SCANNER_CORPUS, SCANNER_SIGNATURES, SCANNER_CLAMD, SCANNER_FRESHCLAM'); }
 
 const failed = results.filter((r) => !r[1]);
 for (const [name, ok, detail] of results) console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : `\n      ${detail}`}`);

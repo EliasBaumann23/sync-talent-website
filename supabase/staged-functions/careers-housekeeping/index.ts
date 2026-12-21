@@ -1,10 +1,10 @@
-// STAGED (Stage 4.2B revision, NOT the deployed version 1). Internal endpoint: abandoned-upload cleanup and the document inspection queue.
+// STAGED (Stage 4.2B revision 3, NOT the deployed version 1). Internal endpoint: abandoned-upload cleanup.
+// The document inspection queue is served by careers-scanner (keyless pull); this function has no scanner settings.
 import { createClient } from 'npm:@supabase/supabase-js@2.119.0';
 import { defaults } from '../_shared/careers/config.ts';
-import { cleanupAbandonedUploads, inspectPendingDocuments } from '../_shared/careers/housekeeping.ts';
+import { cleanupAbandonedUploads } from '../_shared/careers/housekeeping.ts';
 import { restDb, safeEqual, type Store } from '../_shared/careers/ports.ts';
-import { googleIdToken } from '../_shared/careers/google.ts';
-import { STORE_TIMEOUT_MS, httpScanner } from '../_shared/careers/scanner.ts';
+import { STORE_TIMEOUT_MS } from '../_shared/careers/scanner.ts';
 
 const env = (k: string) => Deno.env.get(k) ?? '';
 const url = env('SUPABASE_URL'), key = env('SUPABASE_SERVICE_ROLE_KEY');
@@ -19,12 +19,6 @@ const store: Store = {
 };
 const base = { db: restDb(`${url}/rest/v1`, key), store, quarantineBucket: defaults.quarantineBucket, log: (event: string, fields?: Record<string, unknown>) => console.log(JSON.stringify({ event, ...fields })), nowMs: () => Date.now() };
 
-// Private inspection service (Stage 4.2B). All three settings present and well-formed, or no scanner at all: without
-// one, no document is inspected and none can be released (every CV stays in quarantine).
-// The key is stored either as the key file's JSON or, preferred, as its base64 text (one line, no quoting to get wrong).
-const keyText = (v: string) => { const t = v.trim(); if (!t || t.startsWith('{')) return t; try { return atob(t.replace(/\s+/g, '')); } catch { return ''; } };
-const scannerUrl = env('CAREERS_SCANNER_URL').replace(/\/+$/, ''), scannerKey = keyText(env('CAREERS_SCANNER_SA_KEY')), scannerAudience = env('CAREERS_SCANNER_AUDIENCE') || scannerUrl;
-const scanner = /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.run\.app$/.test(scannerUrl) && scannerKey ? httpScanner(scannerUrl, googleIdToken(scannerKey, scannerAudience)) : null;
 
 Deno.serve(async (req) => {
   const startedMs = Date.now();
@@ -33,8 +27,5 @@ Deno.serve(async (req) => {
   if (req.method !== 'POST' || secret.length < 32 || !safeEqual(given, secret)) return json(404, { ok: false });   // indistinguishable from a missing function
   let task = ''; try { task = String((await req.json())?.task ?? ''); } catch { /* refused below */ }
   if (task === 'upload_cleanup') return json(200, { ok: true, ...(await cleanupAbandonedUploads({ ...base, startedMs })) });
-  if (task === 'scan_retry') {
-    return json(200, { ok: true, ...(await inspectPendingDocuments({ ...base, startedMs, scanner, releasedBucket: defaults.releasedBucket, maxBytes: defaults.maxBytes, uuid: () => crypto.randomUUID() })) });
-  }
   return json(400, { ok: false });
 });

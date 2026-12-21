@@ -41,7 +41,7 @@ check('P4 the slowest regression document stays far inside the 10-second process
 def start(env_over, db=sigdir):
     run = tempfile.mkdtemp(prefix='scn-run-'); logf = open(os.path.join(run, 'service.log'), 'wb'); port = socket.socket(); port.bind(('127.0.0.1', 0)); p = port.getsockname()[1]; port.close()
     env = {'PATH': os.environ['PATH'], 'LD_LIBRARY_PATH': os.environ.get('LD_LIBRARY_PATH', ''), 'PORT': str(p), 'SCANNER_DB_DIR': db, 'SCANNER_RUN_DIR': os.path.join(run, 'r'), 'SCANNER_CLAMD_BIN': CLAMD, 'SCANNER_FRESHCLAM_BIN': FRESHCLAM,
-           'SCANNER_UPDATE_SIGNATURES': '0', **env_over}
+           'SCANNER_DIRECT_API': '1', 'SCANNER_UPDATE_SIGNATURES': '0', **env_over}
     proc = subprocess.Popen([sys.executable, '-m', 'app.server'], cwd=ROOT, env=env, stdout=logf, stderr=subprocess.STDOUT)
     svc = {'proc': proc, 'port': p, 'log': os.path.join(run, 'service.log')}; t0 = time.monotonic()
     while time.monotonic() - t0 < 20:

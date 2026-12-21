@@ -1,8 +1,10 @@
 """Private CV inspection service: strict PDF inspection + ClamAV, two independent results bound to one SHA-256.
 
-It receives the document's bytes and three opaque technical identifiers. It has no database or storage credentials,
-keeps no document after the request, cannot release anything, and logs identifiers and result codes only.
-Standard library only (the PDF inspection child process uses pikepdf)."""
+Revision 3 (keyless pull): the service ASKS the backend for work when Cloud Scheduler calls POST /v1/run (app/worker.py).
+It has no database or storage credentials and no key of any kind, keeps no document after a report, cannot release
+anything, and logs identifiers and result codes only. The engine is started only when a document is waiting.
+The earlier push endpoints (/v1/inspect, /readyz) answer 404 unless SCANNER_DIRECT_API=1, which is set by the local
+tests only. Standard library only (the PDF inspection child process uses pikepdf)."""
 import hashlib, json, os, re, shutil, signal, subprocess, sys, threading, time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -39,6 +41,10 @@ class Config:
     update_timeout_s = _int('SCANNER_UPDATE_TIMEOUT_SECONDS', 12, 5, 12)             # update inside /readyz
     reload_timeout_s = _int('SCANNER_RELOAD_TIMEOUT_SECONDS', 20, 5, 20)             # reload + verification inside /readyz
     update_enabled = os.environ.get('SCANNER_UPDATE_SIGNATURES', '1') != '0'
+    backend_url = os.environ.get('SCANNER_BACKEND_URL', '')                           # https://<project>.supabase.co/functions/v1/careers-scanner; also the token audience
+    metadata_host = os.environ.get('GCE_METADATA_HOST', 'metadata.google.internal')  # never set in production
+    local_backend = os.environ.get('SCANNER_TEST_LOCAL_BACKEND') == '1'              # tests only: a backend on 127.0.0.1
+    direct_api = os.environ.get('SCANNER_DIRECT_API') == '1'                         # tests only: the push endpoints
 
 
 # Request budgets (ATLAS-SCN-04). /v1/inspect: 8 read + 2 wait + 12 inspection + 22 scan = 44 <= 45. /readyz: either the
@@ -64,6 +70,14 @@ class Engine:
         self.ready = threading.Event(); self.failed = False; self.busy = threading.Semaphore(1)     # one document, or one maintenance step, at a time
         self.verified = None; self.last_reload_attempt = 0.0      # verified: the daily version that was loaded AND passed the self-test
         self.last_update_attempt = 0.0; self.last_update_ok = 0.0; self.update_attempts = 0; self.started_at = time.time()
+        self.requested = False; self._request_lock = threading.Lock()
+
+    def ensure_started(self) -> None:
+        """Starts the engine in the background, once. Called only when a document is waiting: an empty queue loads nothing."""
+        with self._request_lock:
+            if self.requested: return
+            self.requested = True
+        threading.Thread(target=self.start, daemon=True).start()
 
     def _render(self, name: str) -> str:
         with open(os.path.join(self.cfg.conf_dir, name)) as f: text = f.read()
@@ -177,6 +191,19 @@ class Engine:
             except subprocess.TimeoutExpired: self.proc.kill()
 
 
+def ready_within(engine: Engine, deadline: float) -> dict:
+    """Waits (until the deadline) for a starting engine, runs one maintenance pass, and returns the signature state:
+    {'usable': True, ...} only when the loaded signatures are verified by the self-test and recent enough. The caller
+    holds the 'busy' lock, so no document is processed meanwhile."""
+    while not engine.ready.is_set() and not engine.failed and time.monotonic() < deadline: engine.ready.wait(min(1.0, max(0.0, deadline - time.monotonic())))
+    if not engine.alive(): return {'usable': False, 'code': 'engine_failed' if engine.failed or engine.ready.is_set() else 'warming'}
+    try: engine.maintain(min(deadline, time.monotonic() + READY_BUDGET_S))
+    except Exception as e: log('maintenance_failed', kind=type(e).__name__)
+    sig = engine.signatures()
+    if not sig['usable']: log('not_ready', code=sig['code'], signatures=sig.get('version'), signature_age_hours=sig.get('age_hours'))
+    return sig
+
+
 def inspect_pdf(data: bytes, timeout: int) -> tuple[str, list[str]]:
     """('passed' | 'rejected' | 'error', reason codes). The document is parsed in a separate, limited process."""
     try:
@@ -246,8 +273,9 @@ def read_body(conn, rfile, length: int, seconds: float) -> bytes:
     return bytes(buf)
 
 
-def make_handler(engine: Engine):
-    busy = engine.busy                 # one document at a time, whatever the platform's concurrency setting
+def make_handler(engine: Engine, backend=None):
+    busy = engine.busy                 # one run, or one document, at a time, whatever the platform's concurrency setting
+    direct = engine.cfg.direct_api
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'; server_version = 'scanner'; sys_version = ''
@@ -263,7 +291,8 @@ def make_handler(engine: Engine):
 
         def do_GET(self):
             path = self.path.split('?', 1)[0]
-            if path == '/readyz':
+            if path == '/readyz' and direct:
+                engine.ensure_started()
                 # Ready means: engine loaded AND signatures loaded, verified by the self-test, and recent enough.
                 # Held open while the engine loads or signatures are refreshed: under request-based billing the
                 # processor is only available during a request. Always answers within READY_BUDGET_S.
@@ -287,7 +316,9 @@ def make_handler(engine: Engine):
 
         def do_POST(self):
             deadline = time.monotonic() + REQUEST_BUDGET_S; self.connection.settimeout(engine.cfg.read_timeout_s)
-            if self.path != '/v1/inspect': return self._send(404, {'error': 'not_found'}, close=True)
+            if self.path == '/v1/run': return self._run()
+            if self.path != '/v1/inspect' or not direct: return self._send(404, {'error': 'not_found'}, close=True)
+            engine.ensure_started()
             h = self.headers
             request_id, document_id, sha = (h.get('X-Request-Id') or '').lower(), (h.get('X-Document-Id') or '').lower(), (h.get('X-Content-Sha256') or '').lower()
             length = h.get('Content-Length') or ''
@@ -322,19 +353,39 @@ def make_handler(engine: Engine):
                 busy.release()
                 if engine.ready.is_set() and not engine.alive(): os._exit(70)     # the daemon died: let the platform replace this instance
 
+        def _run(self):
+            """One pull run. Nothing is read from the caller: whoever may invoke the service can start a run, nothing more."""
+            from . import worker
+            if backend is None: return self._send(503, {'ok': False, 'error': 'not_configured'}, close=True)
+            if not busy.acquire(blocking=False): return self._send(429, {'ok': False, 'error': 'busy'}, close=True)      # an overlapping run does nothing
+            try:
+                status, body = worker.run_once(engine, backend)
+                self._send(status, body, close=True)
+            except Exception as e:
+                log('run_failed', kind=type(e).__name__)
+                try: self._send(500, {'ok': False, 'error': 'internal'}, close=True)
+                except Exception: pass
+            finally:
+                busy.release()
+                if engine.failed or (engine.ready.is_set() and not engine.alive()): os._exit(70)     # let the platform start a fresh instance
+
     return Handler
 
 
 def main() -> None:
-    engine = Engine()
+    from . import worker
+    from .identity import Identity
+    engine = Engine(); backend = None
     os.makedirs(Config.run_dir, mode=0o700, exist_ok=True)
-    threading.Thread(target=engine.start, daemon=True).start()
-    server = ThreadingHTTPServer(('0.0.0.0', Config.port), make_handler(engine)); server.daemon_threads = True
+    # The engine is NOT started here: it is started by the first run that finds a document waiting.
+    try: backend = worker.Backend(Config.backend_url, Identity(Config.backend_url, Config.metadata_host), Config.local_backend)
+    except ValueError: log('not_configured')          # every run answers 503; nothing is ever leased
+    server = ThreadingHTTPServer(('0.0.0.0', Config.port), make_handler(engine, backend)); server.daemon_threads = True
 
     def stop(*_):
         engine.stop(); os._exit(0)
     signal.signal(signal.SIGTERM, stop); signal.signal(signal.SIGINT, stop)
-    log('listening', port=Config.port, policy=POLICY_VERSION, pdf_engine=PDF_ENGINE)
+    log('listening', port=Config.port, policy=POLICY_VERSION, pdf_engine=PDF_ENGINE, configured=backend is not None)
     server.serve_forever()
 
 

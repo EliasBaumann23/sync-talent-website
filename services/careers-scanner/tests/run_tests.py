@@ -50,7 +50,7 @@ check('A5 the inspection child prints a verdict and reason codes only', r.return
 def start(env_over, db=sigdir, wait=True):
     run = tempfile.mkdtemp(prefix='scn-run-'); logf = open(os.path.join(run, 'service.log'), 'wb'); port = socket.socket(); port.bind(('127.0.0.1', 0)); p = port.getsockname()[1]; port.close()
     env = {'PATH': os.environ['PATH'], 'LD_LIBRARY_PATH': os.environ.get('LD_LIBRARY_PATH', ''), 'PORT': str(p), 'SCANNER_DB_DIR': db, 'SCANNER_RUN_DIR': os.path.join(run, 'r'), 'SCANNER_CLAMD_BIN': CLAMD, 'SCANNER_FRESHCLAM_BIN': FRESHCLAM,
-           'SCANNER_UPDATE_SIGNATURES': '0', 'SCANNER_READY_WAIT_SECONDS': '2', **env_over}
+           'SCANNER_DIRECT_API': '1', 'SCANNER_UPDATE_SIGNATURES': '0', 'SCANNER_READY_WAIT_SECONDS': '2', **env_over}
     t0 = time.monotonic(); proc = subprocess.Popen([sys.executable, '-m', 'app.server'], cwd=ROOT, env=env, stdout=logf, stderr=subprocess.STDOUT)
     svc = {'proc': proc, 'port': p, 'run': run, 'log': os.path.join(run, 'service.log'), 't0': t0}
     while wait and time.monotonic() - t0 < 240 and proc.poll() is None:
