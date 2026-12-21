@@ -137,7 +137,7 @@ function calls a month against 500,000; each CV is read once by the worker and o
 The budget alert on the billing account is an alert, not a spending limit. Its scope and currency are printed by
 `gcp-preflight.sh`; they are NOT VERIFIED until that script has run.
 
-## 7. Deployment: scripts in `deploy/careers-scanner/` (NOT EXECUTED; needs the consolidated authorization)
+## 7. Deployment: scripts in `deploy/careers-scanner/` (executed by Elias 21 Dec 2026; results in section 10)
 
 | Script | Where | Changes anything? |
 | --- | --- | --- |
@@ -157,7 +157,7 @@ own logic; Google's behaviour is verified only by running them.
 
 Not automated on purpose: resuming the Scheduler job (activation is a separate decision) and the image cleanup policy.
 
-## 8. Hosted verification still required
+## 8. Hosted verification required before deployment (status after qualification: section 10)
 
 1. The container builds; image size; cold start, memory and timing at 1 vCPU / 2 GiB; billed seconds of an empty poll.
 2. A real metadata-server token: issuer, audience, numeric subject, e-mail and verified flag as the verifier expects.
@@ -194,4 +194,43 @@ history checksums unchanged, 0 applications, 0 documents, 0 stored objects, both
 off, the backend role holds the table rights the lease uses. G: body read only after verification, 16 KB at most.
 
 Open requirement for the erasure process (not built yet): erasing a document must remove its path from both buckets.
+
+## 10. Hosted deployment and qualification (21 Dec 2026)
+
+Deployment and qualification were run by Elias; the figures below are as he reported them (the raw output was not
+seen by Lovable). Lovable ran the endpoint checks and the read-only database baseline itself. Register of what is
+installed: `deployment-register.md`.
+
+**Qualification (`gcp-qualify.sh` 3.3): 18 passed, 0 failed, 0 mandatory not run, QUALIFIED.**
+
+| Section 8 item | Hosted result |
+| --- | --- |
+| 1 Build, cold start, memory, timing | Container built and runs. ClamAV ready in 15.3 s; PDF inspection 0.16 s; whole self-test 18 s. Three empty polls took 0.25, 0.29 and 0.55 s as requests, each with 0 waiting documents and the engine not started. **Container cold start NOT MEASURED** (the three polls most likely reached a running instance). **Container memory NOT MEASURED**: the reported container figures were unavailable, and the process-level figures are not the container's total consumption and must not be used to size it. Image size not recorded |
+| 2 Real identity token | PASS: Google RS256 token of the runtime identity verified by the Supabase function; lifetime 3,600 s |
+| 3 Token reaches the function | PASS (own header, `verify_jwt = false`) |
+| 4 Signed download link | PASS in the storage link check (7 of 7, one synthetic object, removed). The 120 s expiry was not waited for: NOT EXECUTED |
+| 5 Scheduler reaches the private service; others refused | PASS for the trigger identity, no credentials and an invalid token. Known exception: project Owner and Editor (deployment register, section 3) |
+| 6 Bindings accepted without policy change | PASS: no key, no public binding, no organization policy changed |
+| 7 Real signature update | PASS: update confirmed, signature age 13.27 h. Behaviour when the update source refuses: NOT EXECUTED |
+| 8 150 s function limit; end to end with fictional PDFs | NOT EXECUTED. Qualification inspected synthetic input inside the container (clean PDF passed and clean; active-content PDF rejected for JavaScript) and leased nothing |
+| 9 Lease expiry, late result, interrupted release | NOT EXECUTED on hosted (local only: P03, P06, P09, P11, P12, S05 to S07) |
+
+Endpoint checks by Lovable after deployment (no credential, nothing written): `backend-verify.sh` 8 of 8 (the scanner
+function answers 404 without identity, with a non-token, an unsigned token, a token in `Authorization` only, GET and a
+40 KB body; housekeeping 404 without its secret; apply 403 from a foreign origin). Database baseline unchanged
+(deployment register, section 1).
+
+**Cost after measurement.** Rate USD 0.000029 per billed second, 180,000 seconds free a month, 2,880 polls a month.
+
+| | Seconds a month | Share of allowance | Without the allowance |
+| --- | --- | --- | --- |
+| Polling, measured request time (0.6 s taken for each poll) | 1,728 | 1 % | USD 0.05 |
+| Polling, if every poll also bills a cold start of 5 / 15 / 30 s (NOT MEASURED) | 14,400 / 43,200 / 86,400 | 8 / 24 / 48 % | USD 0.42 / 1.25 / 2.51 |
+| Per 100 CVs at the planning figure of 72 s each (measured components: about 18 s including the engine start) | 7,200 | 4 % | USD 0.21 |
+
+Three kinds of figure, kept apart: the request times are measured; whether and how long a cold start is billed for a
+poll is not measured; **actual billed consumption has not been read** (the billing report lags by a day or more and
+is visible only in the Google Cloud console). The planning case of 15 s per poll therefore stays in force until the
+billing report shows otherwise. One-time items of the deployment (one build, the image, the build source) are small
+by list price and likewise not yet read from the billing report.
 

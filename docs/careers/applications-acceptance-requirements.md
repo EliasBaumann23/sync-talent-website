@@ -199,3 +199,41 @@ Hosted rollback rehearsal of Migration C revision 3, 18 Dec 2026: 0 failed group
 Permanent Migration C revision 3 installed 18 Dec 2026 (fingerprint `77f8f9a1eee863f6b874319b590755c4 (609 lines)`, equal to the hosted rehearsal). This is schema installation only, not production activation or operational readiness approval: the 11 partial groups and tests 39 and B17 remain open with their existing stage assignments.
 
 Stage 4.2A, 18 Dec 2026 (partial; stopped at a checkpoint). Preflight equal to the accepted baseline. Created on hosted: private buckets `careers-cv-quarantine` and `careers-cv` (PDF only, 10,485,760 bytes, no storage policy). Hosted, non-mutating evidence: visitors cannot see, list, read, upload to, overwrite, delete from or sign addresses for either bucket; no public address exists; an upload address issued by the backend is valid for 7,200 seconds, names exactly one object, refuses overwriting, and is refused for another object, another bucket or with an altered signature. Not done: the two functions are not deployed (this workspace cannot create Edge Functions; the reviewed source is unchanged in `supabase/staged-functions/` and packaged for deployment), so every test that needs the live endpoint, a real upload, a signed-in staff session, the caller-address header or Turnstile remains open, together with the 11 partial groups and tests 39 and B17. No candidate record, upload attempt, object, schedule or scanner exists; native applications remain off.
+
+## I. Stage 4.2B — scanner deployed and qualified (21 Dec 2026)
+
+Installed state and evidence: `deployment-register.md`. Results: `scanner-revision-3.md` section 10. Deployment and
+qualification ran on hosted with synthetic input only; no candidate record, application or CV exists; native
+applications are off and the Scheduler is paused. Qualification is not acceptance of the application process.
+
+| Item | Result |
+| --- | --- |
+| Hosted qualification of the scanner (18 mandatory checks) | PASS, reported by Elias |
+| Endpoint refusals of the three functions (8 checks) | PASS, run by Lovable |
+| Database baseline after deployment (Migration D revision 1, vacancy, history, counts, buckets, switch) | PASS, read by Lovable |
+| Storage link check (signed link of a synthetic quarantine object) | PASS, 7 of 7, run by Lovable |
+| Deployed function source equals the package (versions 3, 4, 2) | NOT VERIFIED |
+| T3 housekeeping accepted with its secret (`CAREERS_CRON_SECRET`) | NOT EXECUTED |
+| T4 application context and start with a real Turnstile token and a PDF (`CAREERS_TURNSTILE_SECRET`, `CAREERS_ALLOWED_HOSTNAMES`) | NOT EXECUTED |
+| T5 finalize, then erase | NOT EXECUTED |
+| T6 signed upload on the real bucket | PARTIAL (address issued and refusals verified in 4.2A; no browser upload) |
+| A fictional CV from submission through lease, inspection and release to the staff bucket | NOT EXECUTED |
+| Infected or rejected CV stays blocked on hosted | NOT EXECUTED (local only) |
+| Lease expiry, late result refusal, interrupted release recovery | NOT EXECUTED on hosted (local only) |
+| Another Google identity with the right audience | PARTIAL: the Owner's token was refused by Supabase; no second service identity tried |
+| Signature update source refusing; signatures older than 48 h | NOT EXECUTED on hosted (local only) |
+| 150 s function limit under a real inspection | NOT EXECUTED |
+| Container cold start, container memory, image size | NOT MEASURED |
+| Actual billed consumption | NOT VERIFIED |
+| Rollback by redeploying the saved functions | NOT VERIFIED |
+| Secure CV download by staff (test 39, C12) | NOT EXECUTED (not built: Stage 4.3) |
+| Scheduler concurrency (20, 30) | NOT EXECUTED (Package 5) |
+
+Still open and unchanged: the 11 partial groups (06, 20, 30, C06, C08, C11, C12, C17, C19, C20, C21), tests 39 and B17,
+D11 (partial), sections A to H, the approved Privacy Notice, careers@sync-talent.io, legal review of consent wording
+and retention. Open requirement for the erasure service: remove a document's path from both buckets.
+
+Constraint for the hosted acceptance run: the application history is append-only and applications are created only
+through the native path, so fictional applications cannot be removed from the production database back to today's
+baseline. Where the run takes place is Elias's decision (see `pre-launch-package.md`, section 2).
+

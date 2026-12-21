@@ -1,6 +1,6 @@
 # Project Atlas — infrastructure cost register
 
-Last updated 17 Dec 2026. Annual ceiling set by Elias: MXN 200,000 (a maximum, not a target). List prices are the providers' published prices as read on 17 Dec 2026, before taxes and currency conversion. Nothing in sections 3 to 5 is approved or active. Migration A revision 4 was executed on 17 Dec 2026 at an actual additional cost of USD 0 (authorized: USD 0); the project remains on Supabase Free. Every paid service, upgrade or billing activation needs Elias's explicit approval.
+Last updated 21 Dec 2026. Annual ceiling set by Elias: MXN 200,000 (a maximum, not a target). List prices are the providers' published prices as read on 17 Dec 2026, before taxes and currency conversion. Nothing in sections 3 to 5 is approved or active. Migration A revision 4 was executed on 17 Dec 2026 at an actual additional cost of USD 0 (authorized: USD 0); the project remains on Supabase Free. Every paid service, upgrade or billing activation needs Elias's explicit approval.
 
 ## 1. Existing costs
 
@@ -81,4 +81,32 @@ Revised estimate for the keyless pull design (details and assumptions: `docs/car
 | 1,000 | USD 0 | USD 3.34 | USD 4.59 |
 
 New compared with 17 Dec: polling every 15 minutes is a fixed load whether or not CVs arrive; its hosted cost per poll is not measured. No authentication cost. Not approved; needs the Google Cloud setup authorization.
+
+## Stage 4.2B hosted deployment and qualification (21 Dec 2026)
+
+Authorized by Elias: the Google Cloud resources of the scanner on the existing Free Trial billing account, no upgrade
+to paid billing. Planning envelope USD 5 a month (not a technical cap). Budget alert: account-wide, MXN 100 a month,
+alerts at 20, 60 and 100 % of actual cost.
+
+| Item | Status | Cost |
+| --- | --- | --- |
+| Cloud Run service, private, scale to zero | Deployed; Scheduler paused, so nothing runs | Usage-based; **actual amount not read** (billing report lags; console only) |
+| Cloud Scheduler, 1 job (paused) | Deployed | Within 3 free jobs per billing account by list price |
+| Artifact Registry image, build source bucket, one Cloud Build run | Deployed | Small by list price; actual amount not read |
+| Supabase, three Edge Functions | Deployed on Free | USD 0 |
+| Cloudflare Turnstile | Free plan | USD 0 |
+
+Updated estimate once the Scheduler runs (details: `docs/careers/scanner-revision-3.md`, section 10):
+
+| CVs a month | Measured request time only (no cold start billed) | Planning case (15 s per poll, in force) | Expected charge |
+| --- | --- | --- | --- |
+| 0 | USD 0.05 | USD 1.25 | USD 0 if the free allowance applies as published |
+| 100 | USD 0.26 | USD 1.46 | as above |
+| 500 | USD 1.09 | USD 2.30 | as above |
+| 1,000 | USD 2.14 | USD 3.34 | as above |
+
+Columns two and three are the amounts without the free allowance. Measured: warm request time of an empty poll (0.25
+to 0.55 s) and the engine start (15.3 s). Not measured: cold start of the container and whether it is billed per poll.
+Not verified: actual billed consumption, and what happens to the service when the Free Trial ends. Continuing after
+the trial would mean a paid billing account, which needs Elias's approval with the nine-point justification.
 

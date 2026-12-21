@@ -1,6 +1,6 @@
 # Atlas Careers Scanner: deployment, qualification, rollback
 
-Approved for execution on 21 December 2026 (Stage 4.2B Revision 3.1 hosted deployment authorization). Design: `REVISION-3.md` (package) or
+Executed by Elias on 21 December 2026: deployment 8 of 8 stages, Supabase functions deployed, qualification QUALIFIED (18 of 18).
 `docs/careers/scanner-revision-3.md` (repository).
 
 ## Owner steps (three, about 20 minutes, most of it waiting)
@@ -8,7 +8,7 @@ Approved for execution on 21 December 2026 (Stage 4.2B Revision 3.1 hosted deplo
 1. **Google Cloud Shell** (console.cloud.google.com, the `>_` button; signed in with the sync-talent.io account).
    Upload the package zip (three-dot menu, Upload), then:
    ```bash
-   unzip -q careers-scanner-stage-4.2b-rev3.2.zip && cd careers-scanner-stage-4.2b-rev3.2/deploy/careers-scanner
+   unzip -q careers-scanner-stage-4.2b-rev3.3.zip && cd careers-scanner-stage-4.2b-rev3.3/deploy/careers-scanner
    bash gcp-preflight.sh        # read-only; send the output if anything says FAIL
    bash gcp-deploy.sh           # asks for the project ID once; prints the next command
    ```
