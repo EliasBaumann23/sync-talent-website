@@ -1110,6 +1110,10 @@ export type Database = {
         Args: Record<PropertyKey, never>
         Returns: number
       }
+      careers_export_snapshot: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
       careers_job_finish: {
         Args: {
           p_error_code: string

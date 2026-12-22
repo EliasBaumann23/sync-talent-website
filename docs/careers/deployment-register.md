@@ -69,3 +69,20 @@ Prepared, not deployed: functions `careers-apply`, `careers-housekeeping`, `care
 Reported, not verified from here, no secret value seen: Resend (domain `mail.sync-talent.io` verified, sending-only key restricted to it, TLS enforced, tracking off, sender `SYNC TALENT Careers <notifications@mail.sync-talent.io>`, reply-to and team recipient `careers@sync-talent.io`, five Supabase settings); Cloudflare R2 (bucket `synctalent-careers-backup`, United States, Standard, private, lifecycle 36 days on `db/` and `inventory/`, token limited to object read and write on this bucket, 256-bit backup key held by Elias, five Supabase settings, USD 5 budget alert); Google Workspace collaborative inbox `careers@sync-talent.io` (second-user check outstanding). Privacy Notice: drafts exist, not supplied, not approved, not published.
 
 Still not deployed after the final review cycle: the four functions (new revisions incl. the corrections), the scanner container change, Migrations E and F. Hosted state read today (read-only): 1 vacancy, 0 applications, switch off, Migrations E and F not installed, the backend role reads all 16 exported tables.
+
+## Package 6 (22 Dec 2026, UTC): database stage executed on hosted
+
+Authorized by Elias with archive `careers-applications-package-5-rev1.zip` (SHA-256 `fd4d3312…ed4b`, 119 manifest entries, verified).
+
+| Item | Result | Evidence |
+| --- | --- | --- |
+| Preflight baseline | fingerprint `242648e52e02b89fd707110a4f488023 (609 lines)`, vacancy `d298c709…`, history `2fb155ee…`, counts `1,2,0,1,1,0,0,0,0,0,0,0,0,0,0`, switch off, 1 account, 1 Admin, buckets private and empty, 0 job runs | O (read-only query) |
+| Migration E hosted rehearsal | 10 groups: 9 full, E07 partial (Editor/Admin creation not executed there), 0 failed; rolled back, baseline confirmed | O |
+| Migration E permanent | fingerprint `40aa8c90ae7a948f38f5ef708be00d96 (612 lines)` = rehearsal; `careers_sync_public_and_audit=159b5325…8f7d`, `careers_guard_acceptance_job=948c194e…2340`; 26 functions; no temporary membership | O |
+| Migration F hosted rehearsal (`migration-f-hosted-rehearsal.sql`, SHA-256 `14991e1a…6275`, built from the state after E) | 7 groups, all full; rolled back | O |
+| Migration F permanent | fingerprint `69511c6603f54dee6a7ed132169b2772 (615 lines)` = rehearsal; `careers_export_snapshot=7a2db6e2…c774`, `careers_guard_acceptance_window=28c92687…c2`; 28 functions; table grants unchanged | O |
+| After both | vacancy, history, counts, accounts and storage identical to the baseline; native switch `SELECT false` | O |
+| Site on Netlify | **Already live before this stage.** The site is redeployed by Netlify from the connected repository on every saved change, so the Package 5 site code has been at `https://sync-talent.io` since it was committed; the earlier statement "nothing was deployed to Netlify" in this register was wrong. Compared with a build of the reviewed source: same code, differing only in file order inside bundles and one unused public setting. No fictional fixtures in the published files; `/dev/*` preview pages return 404; no fictional vacancy in the sitemap or the public feed | O |
+| Production Scheduler paused | NOT VERIFIED from here (Google Cloud is reachable only from Elias's Cloud Shell; the scripts check it) | NV |
+
+Finding: `gcp-deploy.sh` in the Rev1 archive expects the scanner at `scanner/`, the archive holds it at `services/careers-scanner/`. The script stops before changing anything. Workaround without altering any archived file: copy that folder to `scanner/` in Cloud Shell (the manifest still verifies; the copy is compared with `diff -r`).
