@@ -95,7 +95,7 @@ without breaking the backup settings: local evidence only).
 
 ## 5. Package
 
-`careers-package-6-remediation-final.zip`; hash in the delivery message and in `deployment-register.md`.
+`careers-package-6-remediation-final.zip`; SHA-256 `3d52a2b5edb2d9b2e53dcf3edcfd4f9d14151f6a5ed0690fd494609c6249518b` (122 files, with `SHA256SUMS.txt` inside).
 Supersedes `careers-package-6-remediation.zip` (d5b61bd8…), which must not be deployed.
 
 Changed since the deployed Package 5 (functions): `_shared/careers/backup.ts`, `email.ts`, `erasure.ts`,
