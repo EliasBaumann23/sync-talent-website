@@ -108,3 +108,28 @@ Elias's run (Windows PowerShell 5.1, archive `…-rev1-windows.zip` verified, 11
 | Windows PowerShell 5.1 run of the corrected script | NOT VERIFIED (tested with PowerShell 7 on Linux) | NV |
 
 No hosted change in this step. Action B and acceptance not started.
+
+## Package 6 (22 Dec 2026, UTC): Actions A and B reported complete; pre-window verification
+
+Reported by Elias (not observed from the sandbox): four functions deployed (careers-scanner 14, careers-housekeeping 16, careers-staff 2, careers-apply 15); `-VerifyOnly` with the corrected script: 50 required files equal, three type-only modules not stored, rollback baseline 13 files untouched. Cloud Run revision `careers-scanner-00005-8dh` (image `rev-c3ba5417d7f2`, build `a222e28d-2446-4761-a76e-7d2b9b24a0ad`), private, 100% traffic, production Scheduler PAUSED; `gcp-qualify.sh`: 18 passed, 0 failed, 0 not run, QUALIFIED (its mandatory checks include qualification mode off, temporary jobs removed, production job paused, no public binding, no keys).
+
+Verified read-only from the sandbox at 03:31 to 03:40 UTC:
+
+| Check | Result |
+| --- | --- |
+| `backend-verify-package5.sh https://sync-talent.io` | 10 passed, 0 failed |
+| Fingerprint | `69511c6603f54dee6a7ed132169b2772 (615 lines)`, unchanged since Migration F |
+| Native applications | `SELECT false`; apply endpoint: not accepting, no key |
+| Vacancy / history checksums | `d298c7094a4ea8024297754a52a64c36` / `2fb155eecc78782d408be6fb1b2db11b`, unchanged |
+| Record counts | `1,2,0,1,1,0,0,0,0,0,0,0,0,0,2` (the last figure is the rate-limit counter of the endpoint checks; purged by maintenance) |
+| Accounts, staff, storage | 1 account, 1 active Admin, no temporary identity, both buckets private, 0 files |
+| Isolation and containment | four vacancy triggers enabled (`careers_guard_acceptance_job`, `careers_guard_acceptance_window`, `careers_sync_public_and_audit`, `careers_validate_job`), function texts equal the post-check values, 0 fictional vacancies, 0 active native vacancies; acceptance scripts byte-identical to the approved archive (emergency stop `ae420abc…3646`) |
+| Acceptance origin | `https://sync-talent.io`: allowed by `careers-apply` and `careers-staff` (204 preflight), `/admin/login` and `/admin/acceptance/…` served, `/dev/*` 404, sitemap without fictional entries; the Lovable address is refused (403) |
+| Security notices | the same seven, none opens a path during the window |
+| `careers_export_snapshot` | answers with the backend key: format `sync-careers-export/2`, 16 tables |
+
+**Blocker found: the backup store refuses the function.** The qualification's maintenance run at 03:28 UTC recorded `cv_backup` failed (1) and `backup_verify` failed (3); the function log shows `export_failed`. The snapshot itself works (above), so the failures are the four requests to Cloudflare R2 (one write, three listings). The request-signing code was tested against an independent S3 server with signature checking (`rclone serve s3`): write, list, read, delete pass, a wrong secret gives 403. The cause is therefore in the stored R2 settings or the R2 token; which one is NOT IDENTIFIED (the function does not log the status code, and the settings are not readable from here).
+
+Consequence: an erasure writes its record to the backup store first and is refused when the store does not answer. With the store in this state the fictional applications could not be erased. **The acceptance window was not opened.** No identity, notice, vacancy or application was created.
+
+Gate before the window: a `cv_backup` run that succeeds with 0 failures after the settings are corrected (it is retried 55 minutes after a failure, at the next scanner trigger).
