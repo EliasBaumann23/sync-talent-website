@@ -41,5 +41,7 @@ t "rollback repeated: completes" 0 "Rolled back and verified" R env
 reset; t "deployment interrupted at the third function" 1 "deploy careers-staff failed" PS env STANDIN_FAIL_DEPLOY=careers-staff
 B1=$(cd $T/home && find . -type f | sort | xargs sha256sum | sha256sum); t "resumed: completes" 0 "Deployed and verified" PS env; B2=$(cd $T/home && find . -type f | sort | xargs sha256sum | sha256sum)
 N=$((N+1)); [ "$B1" = "$B2" ] && echo "PASS  the saved backup is byte-identical after the resumed run" || { echo "FAIL  backup changed"; BAD=$((BAD+1)); }
+reset; printf "import type { T } from '../_shared/careers/types-only.ts';\n" >> $T/store/careers-apply/careers-apply/index.ts; PS env >/dev/null
+t "rollback from a baseline whose function has a type-only import the platform never stored" 0 "Rolled back and verified" R env
 reset; t "rollback without a backup changes nothing" 1 "No complete backup" R env
 echo; echo "$((N-BAD)) of $N passed"; exit $BAD
