@@ -8,6 +8,8 @@
 //                                  "run" does this by itself when it ends, fails or is interrupted. It cannot switch
 //                                  native applications off: that is acceptance-emergency-stop.sql, which needs nothing from this script.
 //   bun acceptance.ts contained    checks that the project is contained and that nothing can be submitted
+//   bun acceptance.ts resume       continuation after the work folder was lost: ACCEPTANCE_CHECKPOINT=<saved checkpoint> restores the
+//                                  baseline and earlier results and renews the temporary passwords (contained run, no application)
 //   bun acceptance.ts cleanup      after acceptance-recover.sql: erases every fictional application (then teardown, finish)
 // ACCEPTANCE_BY_HAND=1 with "run": the bot check refuses an automated browser, so a person submits the five fictional
 // documents on the acceptance page as an Admin and the run takes each application over by the checksum of its file
@@ -39,7 +41,7 @@ interface Result { id: string; title: string; status: 'PASS' | 'FAIL' | 'NOT EXE
 if (!/^https?:\/\//.test(BASE) || SERVICE.length < 30 || ANON.length < 20) { console.error('SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY and SUPABASE_PUBLISHABLE_KEY are required'); process.exit(2); }
 if (!LOCAL && !/^https:\/\/whshftshatlasonqjsxe\.supabase\.co$/.test(BASE)) { console.error('unexpected project address'); process.exit(2); }
 if (LOCAL && !/^http:\/\/127\.0\.0\.1:\d+$/.test(BASE)) { console.error('the local simulation runs on 127.0.0.1 only'); process.exit(2); }
-if (['prepare', 'run', 'cleanup', 'finish'].includes(phase) && !LOCAL && env['ACCEPTANCE_AUTHORIZED'] !== SENTENCE) { console.error(`This phase changes the hosted project. It runs only with ACCEPTANCE_AUTHORIZED="${SENTENCE}".`); process.exit(2); }
+if (['prepare', 'resume', 'run', 'cleanup', 'finish'].includes(phase) && !LOCAL && env['ACCEPTANCE_AUTHORIZED'] !== SENTENCE) { console.error(`This phase changes the hosted project. It runs only with ACCEPTANCE_AUTHORIZED="${SENTENCE}".`); process.exit(2); }
 mkdirSync(WORK, { recursive: true });
 const state: State = existsSync(STATE) ? JSON.parse(readFileSync(STATE, 'utf8')) : { users: {}, apps: [], results: [] };
 const save = () => { writeFileSync(STATE, JSON.stringify(state)); chmodSync(STATE, 0o600); };
@@ -204,6 +206,26 @@ if (phase === 'baseline') {
   }
   rec('P01', 'three temporary sign-in identities created (no email is sent to them; they are deleted by "finish")', 'PASS');
   console.log('\nNEXT: execute acceptance-setup.sql, then: bun acceptance.ts run');
+} else if (phase === 'resume') {
+  // Continuation on another day: the work folder did not survive, so the temporary passwords and the baseline are gone.
+  // Restores the baseline and the earlier results from the saved checkpoint (it holds no password) and gives the three
+  // temporary identities new passwords. Only while the run is contained and no fictional application exists.
+  need(!Object.keys(state.users).length, 'the state file still holds the temporary identities: nothing to resume, continue with acceptance-reopen.sql');
+  const file = env['ACCEPTANCE_CHECKPOINT'] ?? ''; need(file !== '' && existsSync(file), 'ACCEPTANCE_CHECKPOINT must name the saved checkpoint file');
+  const cp = JSON.parse(readFileSync(file, 'utf8')) as { started?: string; baseline?: Record<string, unknown>; results?: Result[]; identities?: Partial<Record<Who, string>> };
+  need(!!cp.baseline && Array.isArray(cp.results) && !!cp.identities, 'the checkpoint is incomplete (baseline, results, identities)');
+  need((await rpc('careers_native_applications_enabled', {})).body === false && (await count('careers_jobs?select=*&slug=like.acceptance-test-*&status=in.(active,on_hold)')) === 0, 'not contained: execute acceptance-emergency-stop.sql first');
+  need((await count(`careers_applications?select=id,${TEST_JOBS}`)) === 0, 'fictional applications exist: this is not a run stopped before the first application (acceptance-recover.sql and "cleanup" instead)');
+  const ids = await identities();
+  for (const who of Object.keys(PEOPLE) as Who[]) need(!!ids[who] && ids[who] === cp.identities![who], `the temporary identity for ${who} is not the one of the checkpoint`);
+  for (const who of Object.keys(PEOPLE) as Who[]) {
+    const password = randomBytes(24).toString('base64url'), r = await call(`/auth/v1/admin/users/${ids[who]}`, { method: 'PUT', body: { password } });
+    if (r.status !== 200) throw new Error(`the temporary password for ${who} could not be renewed (${r.status})`);
+    state.users[who] = { id: ids[who]!, password }; save();
+  }
+  state.baseline = cp.baseline; state.started = cp.started; state.results = cp.results!.filter((r) => r.phase !== 'resume'); save();
+  rec('P02', 'continuation: baseline and earlier results restored from the checkpoint; the three temporary identities got new passwords', 'PASS');
+  console.log('\nNEXT: execute acceptance-reopen.sql, then: ACCEPTANCE_BY_HAND=1 bun acceptance.ts run');
 } else if (phase === 'run') {
   let ended = false;
   const stop = async (why: string) => { if (ended) return; ended = true; console.log(`\nRUN STOPPED: ${why}`); await contain(); process.exit(1); };
@@ -473,7 +495,7 @@ if (phase === 'baseline') {
     return `retained permanently: ${c['careers_jobs']! - b['careers_jobs']!} archived fictional vacancy, ${c['careers_applications']! - b['careers_applications']!} anonymized fictional applications, ${c['careers_erasure_log']! - b['careers_erasure_log']!} ledger entries, ${c['careers_privacy_notices']! - b['careers_privacy_notices']!} fictional notice records`;
   });
   // ---- report
-  const order = ['prepare', 'run', 'contained', 'cleanup', 'finish'], rows = state.results.filter((r) => order.includes(r.phase)).sort((x, y) => order.indexOf(x.phase) - order.indexOf(y.phase));
+  const order = ['prepare', 'resume', 'run', 'contained', 'cleanup', 'finish'], rows = state.results.filter((r) => order.includes(r.phase)).sort((x, y) => order.indexOf(x.phase) - order.indexOf(y.phase));
   const n = (s: string) => rows.filter((r) => r.status === s).length;
   const md = [`# Package 6 acceptance run: ${WHERE}`, '', `Started ${state.started ?? '?'}, finished ${new Date().toISOString()}. Fictional data only.`, '',
     `**${n('PASS')} passed, ${n('FAIL')} failed, ${n('NOT EXECUTED')} not executed.**${LOCAL ? ' Local simulation: sign-in, storage, Google identity, bot check, email and backup are stand-ins; hosted behaviour is NOT verified by this report.' : ''}`, '',
@@ -482,5 +504,5 @@ if (phase === 'baseline') {
   console.log(`\n${n('PASS')} passed, ${n('FAIL')} failed, ${n('NOT EXECUTED')} not executed (${WHERE}). Report: ${join(WORK, 'acceptance-report.md')}`);
   if (!Object.keys(state.users).length) rmSync(STATE, { force: true });   // the temporary passwords are gone with it
   process.exit(n('FAIL') ? 1 : 0);
-} else { console.error('phases: baseline | prepare | run | finish | contain | contained | cleanup'); process.exit(2); }
+} else { console.error('phases: baseline | prepare | resume | run | finish | contain | contained | cleanup'); process.exit(2); }
 process.exit(state.results.some((r) => r.phase === phase && r.status === 'FAIL') ? 1 : 0);

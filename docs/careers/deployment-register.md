@@ -133,3 +133,11 @@ Verified read-only from the sandbox at 03:31 to 03:40 UTC:
 Consequence: an erasure writes its record to the backup store first and is refused when the store does not answer. With the store in this state the fictional applications could not be erased. **The acceptance window was not opened.** No identity, notice, vacancy or application was created.
 
 Gate before the window: a `cv_backup` run that succeeds with 0 failures after the settings are corrected (it is retried 55 minutes after a failure, at the next scanner trigger).
+
+## Package 6 (22 Dec 2026, UTC): hosted acceptance paused at a checkpoint
+
+First hosted run 04:41 to 05:19 UTC: 14 checks passed, 6 failed, 15 not executed. Cause of the failures: Cloudflare's bot check gives no verification to an automated browser (5 checks) and no `upload_cleanup` run had succeeded yet inside the window (1 check, timing). `acceptance-emergency-stop.sql` executed: CONTAINED. Elias chose the approved fallback (five fictional applications by hand) and paused the work for the night.
+
+State verified read-only at 05:53 to 06:02 UTC: native applications off, fictional vacancy `acceptance-test-run-1` closed, temporary Admin and Editor registrations inactive, 3 temporary sign-in identities kept (deleted by the last step of the run), 0 applications, candidates, documents, upload attempts and stored files, `acceptance.ts contained` X01 to X03 passed. The window was not reopened.
+
+Prepared, not executed on hosted, authorization pending: `acceptance-reopen.sql`, `ACCEPTANCE_BY_HAND=1`, `acceptance.ts resume`, `restore_fixtures.sh`. Checkpoint, results and the continuation steps: `docs/careers/package-6-checkpoint.md`, `docs/careers/package-6-hosted-checkpoint.json`, `docs/careers/package-6-hosted-attempt-1-results.json`.

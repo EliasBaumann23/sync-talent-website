@@ -34,7 +34,7 @@ cd "$ACC"; RC=0; SC="${1:-}"
 PA="psql -h $D -p 5499 -U postgres -Atq"
 state() { $PA -c "select concat_ws(' ', 'switch='||public.careers_native_applications_enabled(), 'open='||(select count(*) from public.careers_jobs where left(slug,16)='acceptance-test-' and status in ('active','on_hold')), 'tempstaff='||(select count(*) from public.careers_admin_users r join auth.users u on u.id=r.user_id where r.active and u.email like 'atlas-acceptance-%'), 'fictional_live='||(select count(*) from public.careers_applications a join public.careers_jobs j on j.id=a.job_id where left(j.slug,16)='acceptance-test-' and a.anonymized_at is null), 'switchtext='||(select md5(prosrc) from pg_proc where proname='careers_native_applications_enabled'))"; }
 if [ "${SC%%:*}" = byhand ]; then
-  # ---- by-hand continuation: byhand | byhand:noc (the antivirus test document is never submitted)
+  # ---- by-hand continuation: byhand | byhand:noc (the antivirus test document is never submitted) | byhand:resume (state file lost first)
   # A run is contained before any application (emergency stop), reopened with acceptance-reopen.sql, and continued
   # with ACCEPTANCE_BY_HAND=1 while a stand-in for the person submits the documents through the real form.
   ok() { if eval "$2"; then echo "OK    $1"; else echo "WRONG $1"; RC=1; fi; }
@@ -42,6 +42,14 @@ if [ "${SC%%:*}" = byhand ]; then
   OUT=$($P -f acceptance-reopen.sql 2>&1); ok "reopen refused while the window is open" 'echo "$OUT" | grep -q "already switched on"'
   R=$($P -f acceptance-emergency-stop.sql 2>&1 | tail -n 1); ok "emergency stop: $R" 'echo "$R" | grep -q "^CONTAINED|f|0|0|0|"'
   bun acceptance.ts contained || RC=1
+  if [ "$SC" = byhand:resume ]; then   # the work folder was lost overnight: passwords and baseline gone, checkpoint kept
+    python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); json.dump({"started":s["started"],"baseline":s["baseline"],"identities":{k:v["id"] for k,v in s["users"].items()},"results":s["results"]}, open(sys.argv[2],"w"))' "$WORK/state.json" "$WORK/checkpoint.json"
+    OUT=$(ACCEPTANCE_CHECKPOINT="$WORK/checkpoint.json" bun acceptance.ts resume 2>&1); ok "resume refused while the state file exists" 'echo "$OUT" | grep -q "nothing to resume"'
+    rm -f "$WORK/state.json"; echo "(state file deleted: passwords and baseline lost)"
+    ACCEPTANCE_CHECKPOINT="$WORK/checkpoint.json" bun acceptance.ts resume || RC=1
+    ok "resume: earlier results and baseline restored, three identities in the state file" '[ "$(python3 -c "import json,sys; s=json.load(open(sys.argv[1])); print(len(s[\"users\"]), bool(s[\"baseline\"]), sum(r[\"id\"] in (\"P01\",\"X01\") for r in s[\"results\"]))" "$WORK/state.json")" = "3 True 2" ]'
+    ok "resume changed nothing else: still contained" 'state | grep -q "switch=false open=0 tempstaff=0"'
+  fi
   echo "--- acceptance-reopen.sql"; $P -f acceptance-reopen.sql | tail -n 1 || RC=1
   ok "after reopen: switch on, the fictional vacancy open, two temporary staff active" 'state | grep -q "switch=true open=1 tempstaff=2"'
   ok "after reopen: nothing public, one real Admin untouched" '[ "$($PA -c "select concat_ws(chr(124), (select count(*) from public.careers_public_positions), (select active from public.careers_admin_users where user_id='"'"'99999999-9999-4999-8999-999999999999'"'"'))")" = "0|t" ]'
@@ -49,9 +57,9 @@ if [ "${SC%%:*}" = byhand ]; then
       [ "$SC" = byhand:noc ] && [ "$K" = c ] && continue
       ACC_SITE="$ACCEPTANCE_SITE" ACC_EMAIL=atlas-acceptance-admin@example.invalid ACC_PASSWORD="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["users"]["admin"]["password"])' "$WORK/state.json")" ACC_SLUG=acceptance-test-run-1 \
         ACC_PDF="$WORK/fixtures/$F" ACC_FIRST=Fictional ACC_LAST="By Hand $K" ACC_CANDIDATE_EMAIL="atlas.byhand.$K@example.invalid" ACC_FUTURE=$FUT python3 acceptance_browser.py >> "$WORK/byhand.log" 2>&1
-    done ) &
+    done ) & HAND=$!
   ACCEPTANCE_BY_HAND=1 ACCEPTANCE_BY_HAND_FIRST_MIN=6 ACCEPTANCE_BY_HAND_NEXT_MIN=${BYHAND_NEXT_MIN:-4} bun acceptance.ts run || RC=1
-  wait; echo "--- submissions by the stand-in person:"; cut -c1-160 "$WORK/byhand.log"
+  wait $HAND; echo "--- submissions by the stand-in person:"; cut -c1-160 "$WORK/byhand.log"
   echo "--- acceptance-teardown.sql"; $P -f acceptance-teardown.sql | tail -n 1 || RC=1
   bun acceptance.ts finish || RC=1
   OUT=$($P -f acceptance-reopen.sql 2>&1); ok "reopen refused after the run (applications exist, vacancy archived)" 'echo "$OUT" | grep -q "ERROR"'
