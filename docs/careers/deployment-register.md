@@ -185,3 +185,11 @@ Prepared, not executed on hosted, authorization pending: `acceptance-reopen.sql`
 - Reported by Elias: restore Z `restored`, X `refused`, Y `refused` (HTTP 200); `email_events` `accepted:10`, `provider:not_permitted` (the sending-only key stays restricted, by decision); `stop`: secret file removed, production Scheduler `careers-scanner-poll` PAUSED, no temporary jobs; loop: 7 backup runs, 21 configured, 0 not configured, 0 non-200; last export 179 rows, last backup check succeeded.
 - Remediation acceptance criteria met; limitations and the consolidated results: `docs/careers/package-6-final-report.md`.
 - Review findings: 7 advisor findings assessed (6 intended or low, leaked-password protection open); no real Privacy Notice recorded; site dependency vulnerabilities; Supabase plan decision open. Nothing changed on hosted.
+
+## Final mandate (22 Dec 2026, UTC): local implementation only, nothing deployed or changed on hosted
+
+- Dependencies: indirect updates, `zod` 4.6.6, `seroval` 1.6.11, `vite` 8.4.5; public `/mcp` endpoint and `@lovable.dev/mcp-js` removed (Elias's choice). Advisories 96 → 3 (development tools).
+- Two-step sign-in: screens implemented; enforcement prepared (`proposed-applications-migration-g.sql`, staff session check). Local: 13 of 13, 9 of 9, 5 unit tests. Not tested against the real sign-in service.
+- Privacy Notice `ST-PRIVACY-CAREERS-v1.0` prepared, unpublished, unregistered; checksums en `1fbfdee4d62175bf28d9dc36a2994279cb31a04bac9d866dc6ea5802214bf32f`, es `2e8dd0dd7a58e3eddbda0137428cde2cc125df77889f4ee88f4b997531de18e4`.
+- Staged function source now differs from the deployed functions in `_shared/careers/session.ts`; a new verified package is needed before the next function deployment.
+- Handbook `operations-handbook.md`; register and activation checklist `launch-readiness.md`.

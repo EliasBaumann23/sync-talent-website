@@ -18,14 +18,12 @@ import { Route as DiscoveryExperienceRouteImport } from './routes/discovery-expe
 import { Route as HiringGuidesRouteImport } from './routes/hiring-guides'
 import { Route as IndustriesRouteImport } from './routes/industries'
 import { Route as KnowledgeHubRouteImport } from './routes/knowledge-hub'
-import { Route as McpRouteImport } from './routes/mcp'
 import { Route as ResetPasswordRouteImport } from './routes/reset-password'
 import { Route as SalaryGuidesRouteImport } from './routes/salary-guides'
 import { Route as ServicesRouteImport } from './routes/services'
 import { Route as SitemapDotxmlRouteImport } from './routes/sitemap[.]xml'
-import { Route as Char91DotmcpChar93ListToolsRouteImport } from './routes/[.mcp]/list-tools'
-import { Route as Char91DotwellKnownChar93OauthProtectedResourceRouteImport } from './routes/[.well-known]/oauth-protected-resource'
 import { Route as AuthenticatedAdminRouteImport } from './routes/_authenticated/admin'
+import { Route as AuthenticatedTwoStepRouteImport } from './routes/_authenticated/two-step'
 import { Route as AdminLoginRouteImport } from './routes/admin_.login'
 import { Route as AtlasLibraryAtlasNotesRouteImport } from './routes/atlas-library.atlas-notes'
 import { Route as AtlasLibraryHiringConfidenceIndexRouteImport } from './routes/atlas-library.hiring-confidence-index'
@@ -42,7 +40,6 @@ import { Route as SelectedEngagementsFoodProcessingAdministrativeOperationsManag
 import { Route as SelectedEngagementsHenneckeHeadOfServiceMexicoRouteImport } from './routes/selected-engagements.hennecke-head-of-service-mexico'
 import { Route as SelectedEngagementsLakoSalesEngineerMexicoRouteImport } from './routes/selected-engagements.lako-sales-engineer-mexico'
 import { Route as SelectedEngagementsPackagingAutomationSalesManagerMexicoRouteImport } from './routes/selected-engagements.packaging-automation-sales-manager-mexico'
-import { Route as Char91DotmcpChar93InvokeToolToolRouteImport } from './routes/[.mcp]/invoke-tool/$tool'
 import { Route as AuthenticatedAdminIndexRouteImport } from './routes/_authenticated/admin.index'
 import { Route as AuthenticatedAdminClientsRouteImport } from './routes/_authenticated/admin.clients'
 import { Route as AuthenticatedAdminSettingsRouteImport } from './routes/_authenticated/admin.settings'
@@ -98,11 +95,6 @@ const KnowledgeHubRoute = KnowledgeHubRouteImport.update({
   path: '/knowledge-hub',
   getParentRoute: () => rootRouteImport,
 } as any)
-const McpRoute = McpRouteImport.update({
-  id: '/mcp',
-  path: '/mcp',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const ResetPasswordRoute = ResetPasswordRouteImport.update({
   id: '/reset-password',
   path: '/reset-password',
@@ -123,21 +115,14 @@ const SitemapDotxmlRoute = SitemapDotxmlRouteImport.update({
   path: '/sitemap.xml',
   getParentRoute: () => rootRouteImport,
 } as any)
-const Char91DotmcpChar93ListToolsRoute =
-  Char91DotmcpChar93ListToolsRouteImport.update({
-    id: '/.mcp/list-tools',
-    path: '/.mcp/list-tools',
-    getParentRoute: () => rootRouteImport,
-  } as any)
-const Char91DotwellKnownChar93OauthProtectedResourceRoute =
-  Char91DotwellKnownChar93OauthProtectedResourceRouteImport.update({
-    id: '/.well-known/oauth-protected-resource',
-    path: '/.well-known/oauth-protected-resource',
-    getParentRoute: () => rootRouteImport,
-  } as any)
 const AuthenticatedAdminRoute = AuthenticatedAdminRouteImport.update({
   id: '/admin',
   path: '/admin',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedTwoStepRoute = AuthenticatedTwoStepRouteImport.update({
+  id: '/two-step',
+  path: '/two-step',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
 const AdminLoginRoute = AdminLoginRouteImport.update({
@@ -228,12 +213,6 @@ const SelectedEngagementsPackagingAutomationSalesManagerMexicoRoute =
     path: '/selected-engagements/packaging-automation-sales-manager-mexico',
     getParentRoute: () => rootRouteImport,
   } as any)
-const Char91DotmcpChar93InvokeToolToolRoute =
-  Char91DotmcpChar93InvokeToolToolRouteImport.update({
-    id: '/.mcp/invoke-tool/$tool',
-    path: '/.mcp/invoke-tool/$tool',
-    getParentRoute: () => rootRouteImport,
-  } as any)
 const AuthenticatedAdminIndexRoute = AuthenticatedAdminIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -302,14 +281,12 @@ export interface FileRoutesByFullPath {
   '/hiring-guides': typeof HiringGuidesRoute
   '/industries': typeof IndustriesRoute
   '/knowledge-hub': typeof KnowledgeHubRouteWithChildren
-  '/mcp': typeof McpRoute
   '/reset-password': typeof ResetPasswordRoute
   '/salary-guides': typeof SalaryGuidesRoute
   '/services': typeof ServicesRoute
   '/sitemap.xml': typeof SitemapDotxmlRoute
-  '/.mcp/list-tools': typeof Char91DotmcpChar93ListToolsRoute
-  '/.well-known/oauth-protected-resource': typeof Char91DotwellKnownChar93OauthProtectedResourceRoute
   '/admin': typeof AuthenticatedAdminRouteWithChildren
+  '/two-step': typeof AuthenticatedTwoStepRoute
   '/admin/login': typeof AdminLoginRoute
   '/atlas-library/atlas-notes': typeof AtlasLibraryAtlasNotesRoute
   '/atlas-library/hiring-confidence-index': typeof AtlasLibraryHiringConfidenceIndexRoute
@@ -326,7 +303,6 @@ export interface FileRoutesByFullPath {
   '/selected-engagements/packaging-automation-sales-manager-mexico': typeof SelectedEngagementsPackagingAutomationSalesManagerMexicoRoute
   '/careers/': typeof CareersIndexRoute
   '/knowledge-hub/': typeof KnowledgeHubIndexRoute
-  '/.mcp/invoke-tool/$tool': typeof Char91DotmcpChar93InvokeToolToolRoute
   '/admin/clients': typeof AuthenticatedAdminClientsRoute
   '/admin/settings': typeof AuthenticatedAdminSettingsRoute
   '/careers/$slug/apply': typeof CareersSlugApplyRoute
@@ -346,13 +322,11 @@ export interface FileRoutesByTo {
   '/discovery-experience': typeof DiscoveryExperienceRoute
   '/hiring-guides': typeof HiringGuidesRoute
   '/industries': typeof IndustriesRoute
-  '/mcp': typeof McpRoute
   '/reset-password': typeof ResetPasswordRoute
   '/salary-guides': typeof SalaryGuidesRoute
   '/services': typeof ServicesRoute
   '/sitemap.xml': typeof SitemapDotxmlRoute
-  '/.mcp/list-tools': typeof Char91DotmcpChar93ListToolsRoute
-  '/.well-known/oauth-protected-resource': typeof Char91DotwellKnownChar93OauthProtectedResourceRoute
+  '/two-step': typeof AuthenticatedTwoStepRoute
   '/admin/login': typeof AdminLoginRoute
   '/atlas-library/atlas-notes': typeof AtlasLibraryAtlasNotesRoute
   '/atlas-library/hiring-confidence-index': typeof AtlasLibraryHiringConfidenceIndexRoute
@@ -369,7 +343,6 @@ export interface FileRoutesByTo {
   '/selected-engagements/packaging-automation-sales-manager-mexico': typeof SelectedEngagementsPackagingAutomationSalesManagerMexicoRoute
   '/careers': typeof CareersIndexRoute
   '/knowledge-hub': typeof KnowledgeHubIndexRoute
-  '/.mcp/invoke-tool/$tool': typeof Char91DotmcpChar93InvokeToolToolRoute
   '/admin/clients': typeof AuthenticatedAdminClientsRoute
   '/admin/settings': typeof AuthenticatedAdminSettingsRoute
   '/careers/$slug/apply': typeof CareersSlugApplyRoute
@@ -392,14 +365,12 @@ export interface FileRoutesById {
   '/hiring-guides': typeof HiringGuidesRoute
   '/industries': typeof IndustriesRoute
   '/knowledge-hub': typeof KnowledgeHubRouteWithChildren
-  '/mcp': typeof McpRoute
   '/reset-password': typeof ResetPasswordRoute
   '/salary-guides': typeof SalaryGuidesRoute
   '/services': typeof ServicesRoute
   '/sitemap.xml': typeof SitemapDotxmlRoute
-  '/.mcp/list-tools': typeof Char91DotmcpChar93ListToolsRoute
-  '/.well-known/oauth-protected-resource': typeof Char91DotwellKnownChar93OauthProtectedResourceRoute
   '/_authenticated/admin': typeof AuthenticatedAdminRouteWithChildren
+  '/_authenticated/two-step': typeof AuthenticatedTwoStepRoute
   '/admin_/login': typeof AdminLoginRoute
   '/atlas-library/atlas-notes': typeof AtlasLibraryAtlasNotesRoute
   '/atlas-library/hiring-confidence-index': typeof AtlasLibraryHiringConfidenceIndexRoute
@@ -416,7 +387,6 @@ export interface FileRoutesById {
   '/selected-engagements/packaging-automation-sales-manager-mexico': typeof SelectedEngagementsPackagingAutomationSalesManagerMexicoRoute
   '/careers/': typeof CareersIndexRoute
   '/knowledge-hub/': typeof KnowledgeHubIndexRoute
-  '/.mcp/invoke-tool/$tool': typeof Char91DotmcpChar93InvokeToolToolRoute
   '/_authenticated/admin/clients': typeof AuthenticatedAdminClientsRoute
   '/_authenticated/admin/settings': typeof AuthenticatedAdminSettingsRoute
   '/careers/$slug_/apply': typeof CareersSlugApplyRoute
@@ -439,14 +409,12 @@ export interface FileRouteTypes {
     | '/hiring-guides'
     | '/industries'
     | '/knowledge-hub'
-    | '/mcp'
     | '/reset-password'
     | '/salary-guides'
     | '/services'
     | '/sitemap.xml'
-    | '/.mcp/list-tools'
-    | '/.well-known/oauth-protected-resource'
     | '/admin'
+    | '/two-step'
     | '/admin/login'
     | '/atlas-library/atlas-notes'
     | '/atlas-library/hiring-confidence-index'
@@ -463,7 +431,6 @@ export interface FileRouteTypes {
     | '/selected-engagements/packaging-automation-sales-manager-mexico'
     | '/careers/'
     | '/knowledge-hub/'
-    | '/.mcp/invoke-tool/$tool'
     | '/admin/clients'
     | '/admin/settings'
     | '/careers/$slug/apply'
@@ -483,13 +450,11 @@ export interface FileRouteTypes {
     | '/discovery-experience'
     | '/hiring-guides'
     | '/industries'
-    | '/mcp'
     | '/reset-password'
     | '/salary-guides'
     | '/services'
     | '/sitemap.xml'
-    | '/.mcp/list-tools'
-    | '/.well-known/oauth-protected-resource'
+    | '/two-step'
     | '/admin/login'
     | '/atlas-library/atlas-notes'
     | '/atlas-library/hiring-confidence-index'
@@ -506,7 +471,6 @@ export interface FileRouteTypes {
     | '/selected-engagements/packaging-automation-sales-manager-mexico'
     | '/careers'
     | '/knowledge-hub'
-    | '/.mcp/invoke-tool/$tool'
     | '/admin/clients'
     | '/admin/settings'
     | '/careers/$slug/apply'
@@ -528,14 +492,12 @@ export interface FileRouteTypes {
     | '/hiring-guides'
     | '/industries'
     | '/knowledge-hub'
-    | '/mcp'
     | '/reset-password'
     | '/salary-guides'
     | '/services'
     | '/sitemap.xml'
-    | '/.mcp/list-tools'
-    | '/.well-known/oauth-protected-resource'
     | '/_authenticated/admin'
+    | '/_authenticated/two-step'
     | '/admin_/login'
     | '/atlas-library/atlas-notes'
     | '/atlas-library/hiring-confidence-index'
@@ -552,7 +514,6 @@ export interface FileRouteTypes {
     | '/selected-engagements/packaging-automation-sales-manager-mexico'
     | '/careers/'
     | '/knowledge-hub/'
-    | '/.mcp/invoke-tool/$tool'
     | '/_authenticated/admin/clients'
     | '/_authenticated/admin/settings'
     | '/careers/$slug_/apply'
@@ -575,13 +536,10 @@ export interface RootRouteChildren {
   HiringGuidesRoute: typeof HiringGuidesRoute
   IndustriesRoute: typeof IndustriesRoute
   KnowledgeHubRoute: typeof KnowledgeHubRouteWithChildren
-  McpRoute: typeof McpRoute
   ResetPasswordRoute: typeof ResetPasswordRoute
   SalaryGuidesRoute: typeof SalaryGuidesRoute
   ServicesRoute: typeof ServicesRoute
   SitemapDotxmlRoute: typeof SitemapDotxmlRoute
-  Char91DotmcpChar93ListToolsRoute: typeof Char91DotmcpChar93ListToolsRoute
-  Char91DotwellKnownChar93OauthProtectedResourceRoute: typeof Char91DotwellKnownChar93OauthProtectedResourceRoute
   AdminLoginRoute: typeof AdminLoginRoute
   AtlasLibraryAtlasNotesRoute: typeof AtlasLibraryAtlasNotesRoute
   AtlasLibraryHiringConfidenceIndexRoute: typeof AtlasLibraryHiringConfidenceIndexRoute
@@ -596,7 +554,6 @@ export interface RootRouteChildren {
   SelectedEngagementsLakoSalesEngineerMexicoRoute: typeof SelectedEngagementsLakoSalesEngineerMexicoRoute
   SelectedEngagementsPackagingAutomationSalesManagerMexicoRoute: typeof SelectedEngagementsPackagingAutomationSalesManagerMexicoRoute
   CareersIndexRoute: typeof CareersIndexRoute
-  Char91DotmcpChar93InvokeToolToolRoute: typeof Char91DotmcpChar93InvokeToolToolRoute
   CareersSlugApplyRoute: typeof CareersSlugApplyRoute
 }
 
@@ -665,13 +622,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof KnowledgeHubRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/mcp': {
-      id: '/mcp'
-      path: '/mcp'
-      fullPath: '/mcp'
-      preLoaderRoute: typeof McpRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/reset-password': {
       id: '/reset-password'
       path: '/reset-password'
@@ -700,25 +650,18 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SitemapDotxmlRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/.mcp/list-tools': {
-      id: '/.mcp/list-tools'
-      path: '/.mcp/list-tools'
-      fullPath: '/.mcp/list-tools'
-      preLoaderRoute: typeof Char91DotmcpChar93ListToolsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/.well-known/oauth-protected-resource': {
-      id: '/.well-known/oauth-protected-resource'
-      path: '/.well-known/oauth-protected-resource'
-      fullPath: '/.well-known/oauth-protected-resource'
-      preLoaderRoute: typeof Char91DotwellKnownChar93OauthProtectedResourceRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/_authenticated/admin': {
       id: '/_authenticated/admin'
       path: '/admin'
       fullPath: '/admin'
       preLoaderRoute: typeof AuthenticatedAdminRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/two-step': {
+      id: '/_authenticated/two-step'
+      path: '/two-step'
+      fullPath: '/two-step'
+      preLoaderRoute: typeof AuthenticatedTwoStepRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/admin_/login': {
@@ -833,13 +776,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SelectedEngagementsPackagingAutomationSalesManagerMexicoRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/.mcp/invoke-tool/$tool': {
-      id: '/.mcp/invoke-tool/$tool'
-      path: '/.mcp/invoke-tool/$tool'
-      fullPath: '/.mcp/invoke-tool/$tool'
-      preLoaderRoute: typeof Char91DotmcpChar93InvokeToolToolRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/_authenticated/admin/': {
       id: '/_authenticated/admin/'
       path: '/'
@@ -943,10 +879,12 @@ const AuthenticatedAdminRouteWithChildren =
 
 interface AuthenticatedRouteRouteChildren {
   AuthenticatedAdminRoute: typeof AuthenticatedAdminRouteWithChildren
+  AuthenticatedTwoStepRoute: typeof AuthenticatedTwoStepRoute
 }
 
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedAdminRoute: AuthenticatedAdminRouteWithChildren,
+  AuthenticatedTwoStepRoute: AuthenticatedTwoStepRoute,
 }
 
 const AuthenticatedRouteRouteWithChildren =
@@ -976,14 +914,10 @@ const rootRouteChildren: RootRouteChildren = {
   HiringGuidesRoute: HiringGuidesRoute,
   IndustriesRoute: IndustriesRoute,
   KnowledgeHubRoute: KnowledgeHubRouteWithChildren,
-  McpRoute: McpRoute,
   ResetPasswordRoute: ResetPasswordRoute,
   SalaryGuidesRoute: SalaryGuidesRoute,
   ServicesRoute: ServicesRoute,
   SitemapDotxmlRoute: SitemapDotxmlRoute,
-  Char91DotmcpChar93ListToolsRoute: Char91DotmcpChar93ListToolsRoute,
-  Char91DotwellKnownChar93OauthProtectedResourceRoute:
-    Char91DotwellKnownChar93OauthProtectedResourceRoute,
   AdminLoginRoute: AdminLoginRoute,
   AtlasLibraryAtlasNotesRoute: AtlasLibraryAtlasNotesRoute,
   AtlasLibraryHiringConfidenceIndexRoute:
@@ -1003,7 +937,6 @@ const rootRouteChildren: RootRouteChildren = {
   SelectedEngagementsPackagingAutomationSalesManagerMexicoRoute:
     SelectedEngagementsPackagingAutomationSalesManagerMexicoRoute,
   CareersIndexRoute: CareersIndexRoute,
-  Char91DotmcpChar93InvokeToolToolRoute: Char91DotmcpChar93InvokeToolToolRoute,
   CareersSlugApplyRoute: CareersSlugApplyRoute,
 }
 export const routeTree = rootRouteImport

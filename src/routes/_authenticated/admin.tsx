@@ -2,10 +2,11 @@ import {createFileRoute,Outlet,Link,redirect,useNavigate} from '@tanstack/react-
 import {useQueryClient} from '@tanstack/react-query';
 import {useEffect} from 'react';
 import {requireStaff} from '@/lib/careers/data';
+import {currentTwoStepState} from '@/lib/careers/two-step';
 import {supabase} from '@/integrations/supabase/client';
 import {Button} from '@/components/ui/button';
 import {Logo} from '@/components/site/Logo';
-export const Route=createFileRoute('/_authenticated/admin')({beforeLoad:async()=>{const staff=await requireStaff();if(!staff)throw redirect({to:'/admin/login'});return {staff};},component:Shell});
+export const Route=createFileRoute('/_authenticated/admin')({beforeLoad:async()=>{if((await currentTwoStepState()).state!=='verified')throw redirect({to:'/two-step'});const staff=await requireStaff();if(!staff)throw redirect({to:'/admin/login'});return {staff};},component:Shell});
 function Shell(){const {staff}=Route.useRouteContext();const qc=useQueryClient();const navigate=useNavigate();
  // Private data held in memory is dropped as soon as the session ends or the staff role is lost
  // (checked when the window regains focus and every two minutes), so nobody else can see it afterwards.

@@ -8,8 +8,19 @@
 // The application form is offered only when the version the server names is present here with the same checksum, so a
 // candidate always consents to the text they can actually read, and the consent record names that version.
 import type { Lang, PrivacyNoticeContent } from './application';
+import { NOTICE_V1_EN, NOTICE_V1_ES } from './privacy-notice-v1';
 
 export const publishedNotices: PrivacyNoticeContent[] = [];
+
+// PREPARED, NOT PUBLISHED. The wording supplied by Elias on 22 Dec 2026, subject to final legal approval. Nothing reads
+// this list except the checksum script and the tests: the public page and the application form use publishedNotices
+// only. To publish, with Elias's authorization and on the authorized publication date:
+//   publishedNotices = preparedNotices.map((n) => ({ ...n, effectiveDate: 'YYYY-MM-DD' }))   (written out as entries)
+// then publish the site and register the version in the database (scripts/careers/privacy-notice.ts).
+export const preparedNotices: Omit<PrivacyNoticeContent, 'effectiveDate'>[] = [
+  { version: 'ST-PRIVACY-CAREERS-v1.0', language: 'en', purposes: [], body: NOTICE_V1_EN },
+  { version: 'ST-PRIVACY-CAREERS-v1.0', language: 'es', purposes: [], body: NOTICE_V1_ES },
+];
 
 // NOT a Privacy Notice. Fictional placeholder for the technical acceptance run with fictional data only. It is shown
 // nowhere on the public site: only the signed-in Admin acceptance page uses it, and the application service refuses it

@@ -245,6 +245,7 @@ export function ApplicationForm({ slug, lang, submit, onDone, privacyNoticeVersi
       <section className="py-10">
         <h2 className="text-2xl">{t.privacy}</h2>
         <p className="mt-4 text-sm text-ink-muted">{t.confidentiality}</p>
+        <p className="mt-3 text-sm text-ink-muted" data-testid="apply-transfer-note">{t.noticeTransfer}</p>
         <p className="mt-4 text-sm">
           <Link to="/careers/privacy" target="_blank" rel="noopener" className="font-medium text-navy underline underline-offset-4">{t.readNotice}</Link>
         </p>

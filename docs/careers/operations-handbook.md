@@ -1,0 +1,122 @@
+# Careers: operational handbook (version of 22 Dec 2026)
+
+One place for running the Careers module. Detailed procedures stay in the documents named in each section.
+Status words: **deployed** (on the hosted project), **prepared** (in the repository, not deployed), **not built**.
+
+## 1. Staff access and two-step sign-in
+- Sign-in: `/admin/login`, email and password, then a six-digit code from an authenticator app (`/two-step`). Prepared.
+- Roles: Admin and Editor, kept in the staff register (`careers_admin_users`), never in the profile. Public sign-up is off.
+  A new staff member is created by the project owner in the Supabase dashboard and added to the register by an
+  authorized database step; least privilege (Editor unless Admin tasks are needed). Each addition needs Elias's authorization.
+- Every staff member registers **two** authenticators on different devices (Account Security). The last one cannot be removed.
+- Lost one authenticator: sign in with the other, remove the lost one, add a new one.
+- Lost both: the Supabase project owner opens Authentication → Users → the person, removes the authenticator factors,
+  the person signs in with the password and registers again at `/two-step`. Record date, person and reason.
+- Forgotten password: "Forgot password?" on the sign-in page; with an authenticator registered the new password also
+  needs a code.
+- Owner account: the Supabase, Google Cloud, Cloudflare, Resend and Netlify accounts each need their own two-step
+  sign-in; they can bypass everything above.
+
+## 2. Vacancy management
+- Positions → New Position. Application method: Native (form on the site) or External (approved HTTPS address).
+- A vacancy is public only after approval; a named client needs the separate named-client approval. Confidential
+  vacancies never show client identity. Publication date and history are permanent.
+- Closing a vacancy starts the 12-month retention period of its applications.
+- Vacancies whose address starts with `acceptance-test-` are fictional, never public, and stay archived.
+
+## 3. Candidate applications and documents
+- Applications → table or board → one application. Editors and Admins: view, notes, non-final stages. Admin only:
+  Hired, Rejected, Withdrawn, reopening. Notes are permanent; a correction is a new note.
+- A CV is PDF only, up to 10 MB. It is available to staff only after the document inspection and the antivirus scan
+  both pass. A rejected or infected CV stays blocked; the application remains. Ask the candidate for a new file by
+  email; never ask for it as an attachment to a personal mailbox.
+- Every CV download is logged with the person and time. Do not store downloaded CVs outside approved company storage;
+  delete local copies after use.
+- Matching emails are never merged automatically; only an Admin decides on duplicates.
+
+## 4. Consent and client-transfer authorization
+- The form records two consents with notice version, language and time: recruitment (required) and Talent Pool
+  (optional, never pre-ticked).
+- **Neither is permission to send a candidate's profile to a client.** Before every presentation to a client, send the
+  candidate: the client's name, the opportunity, the destination country, the data to be shared, and the purpose.
+  Present the profile only after the candidate's written "yes" (email to careers@sync-talent.io).
+- The system has no record type for this authorization (not built). Until it has: keep the email, and add a note to
+  the application: "Client transfer authorized on DATE for COMPANY, OPPORTUNITY; email kept in the careers mailbox."
+  A refusal is recorded the same way. No note, no presentation.
+
+## 5. Retention, withdrawal and erasure
+- Automatic, daily: an application is erased 12 months after its vacancy closed; with Talent Pool consent, 24 months
+  after the latest consent. Periods are a database setting (currently 12 and 24).
+- Talent Pool withdrawal: Admin, on the application ("withdraw future-opportunities consent").
+- Rights requests (access, rectification, cancellation, objection) arrive at careers@sync-talent.io. Verify identity,
+  answer within 20 days, carry out within the following 15 days. The request register has no screen yet (not built):
+  log each request in a note on the application and keep the email.
+- Erasure: Admin, on the application, with the reason. It removes the files and their backup copies, anonymizes the
+  record, and writes an erasure record to the backup store first. Erasure cannot be undone.
+
+## 6. Emergency erasure (backup store unavailable)
+- Normal erasure refuses while the backup store cannot take the erasure record.
+- Only an Admin may tick "erase although the backup store is unavailable". The system first sends a notice with
+  identifiers only to the team mailbox; if the email provider does not accept it, nothing is erased.
+- The answer says "not complete" until the store holds the record; the next maintenance run writes it.
+- Keep every such notice in the mailbox permanently. A recovery must be given all of them (section 8).
+- If both the backup store and email are down, the erasure waits. Do not work around it.
+
+## 7. Scanner
+- Private service in Google Cloud project `sync-talent-atlas-scanner`, region `us-east4`; started by the Scheduler job
+  `careers-scanner-poll`. Each start also runs maintenance: email, clean-up, limits, retention, backup, backup check.
+- Pause: `gcloud scheduler jobs pause careers-scanner-poll --location us-east4 --project sync-talent-atlas-scanner`;
+  resume with `resume`. While paused, CVs stay quarantined and maintenance does not run.
+- A document that cannot be scanned is retried for three days, then flagged for follow-up. Never release by hand.
+- Virus signatures must be younger than 48 hours; an older set makes the scanner refuse.
+
+## 8. Backup monitoring and disaster recovery
+- Daily: encrypted database export and encrypted CV copies in Cloudflare R2; a backup check verifies them and the
+  erasure records. A missing or invalid backup set-up is a **failed** run, never a silent success.
+- Weekly look: the last runs of `cv_backup` and `backup_verify` succeeded with 0 failures;
+  `bash deploy/careers-applications/gcp-operator.sh records` answers `"pending":0`.
+- Recovery: `docs/careers/backup-and-recovery.md`. Never load an export without the erasure ledger built from the
+  store and the statement about emergency notices; the tool refuses otherwise. A restore from a Supabase provider
+  backup (Pro plan) is a recovery too: after it, erase again everything the erasure records name, before staff access.
+- Drill before launch (done 22 Dec 2026, 21 of 21) and every six months: `gcp-operator.sh drill`.
+- `CAREERS_BACKUP_KEY` is kept offline in two places. Without it no backup can be read.
+
+## 9. Email
+- Resend, sending-only key (do not widen it). Candidate confirmation and team notification; no CV, minimal data.
+- A failed or unconfigured email is a failed run; the message stays queued and is retried. An email problem never
+  loses an application.
+- Delivery (bounces, complaints) is visible only in the Resend dashboard. Check it weekly at first.
+
+## 10. Security incident
+1. Contain: switch applications off (`docs/careers/proposed-native-switch-off.sql`, after putting native vacancies on
+   hold), pause the Scheduler, and if an account is suspected, reset its password and remove its authenticators.
+2. Preserve: do not delete logs or records; note times and what was seen.
+3. Rotate the credentials that may be affected (section 12).
+4. Assess what data and which people are affected; notify them without delay where their rights are significantly
+   affected, as the Privacy Notice (section 11) promises. Legal advice decides on notifying an authority.
+5. Record the incident and the correction in `docs/careers/deployment-register.md`.
+
+## 11. Cost monitoring
+- Monthly: Supabase invoice, Google Cloud billing report for the scanner project, Cloudflare R2 usage, Resend usage.
+  Enter actual amounts in `docs/infrastructure-cost-register.md`. Annual ceiling MXN 200,000; any new paid service
+  needs Elias's approval.
+
+## 12. Credential rotation
+| Credential | Where | After rotating |
+| --- | --- | --- |
+| `CAREERS_CRON_SECRET` | Supabase function secrets | operator commands ask for the new value |
+| `CAREERS_R2_*` (4 values) | Cloudflare token, Supabase secrets | run `gcp-operator.sh records`; must answer configured |
+| `CAREERS_RESEND_API_KEY` | Resend (sending only), Supabase secrets | next email run succeeds |
+| `CAREERS_TURNSTILE_SECRET` | Cloudflare, Supabase secrets | one test of the form on a fictional vacancy |
+| `CAREERS_LIMIT_KEY` | Supabase secrets | request limits start counting afresh |
+| `CAREERS_BACKUP_KEY` | Supabase secrets, offline copies | **do not rotate** without a plan: older backups need the old key |
+| Staff passwords and authenticators | Account Security | — |
+Rotate at once after an incident or when someone with access leaves; otherwise yearly. Never paste a secret into chat or email.
+
+## 13. Rollback and emergency shutdown
+- Applications off: `proposed-native-switch-off.sql`. Public vacancy pages keep working.
+- Scheduler: pause (section 7).
+- Functions: redeploy the previous verified package with `supabase-deploy-package5.ps1` from that package's folder.
+- Two-step enforcement: the rollback text at the end of `proposed-applications-migration-g.sql`.
+- Site: publish the previous version in Netlify.
+- Every use is recorded in the deployment register.

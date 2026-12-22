@@ -32,6 +32,8 @@ const en = {
   commentsPlaceholder: 'Anything else you would like us to know.',
   privacy: 'Privacy and consent',
   confidentiality: 'Your personal information is treated confidentially and processed in accordance with our Privacy Notice.',
+  // Quoted word for word from section 7 of the Privacy Notice (ST-PRIVACY-CAREERS-v1.0).
+  noticeTransfer: 'Acceptance of this Privacy Notice does not, by itself, constitute authorization to transfer your personal data to a client company.',
   readNotice: 'Read Privacy Notice',
   consentRecruitment: 'I have read the Privacy Notice and consent to the processing of my personal information for the purposes of this recruitment process.',
   consentFuture: 'I voluntarily consent to SYNC TALENT retaining my professional profile and contacting me regarding future career opportunities.',
@@ -112,6 +114,7 @@ const es: Copy = {
   commentsPlaceholder: 'Cualquier otra información que quieras compartir con nosotros.',
   privacy: 'Privacidad y consentimiento',
   confidentiality: 'Tu información personal se trata de forma confidencial y se procesa de conformidad con nuestro Aviso de Privacidad.',
+  noticeTransfer: 'La aceptación del presente Aviso de Privacidad no constituye, por sí misma, autorización para transferir sus datos personales a una empresa cliente.',
   readNotice: 'Consultar Aviso de Privacidad',
   consentRecruitment: 'He leído el Aviso de Privacidad y autorizo el tratamiento de mis datos personales para las finalidades de este proceso de reclutamiento.',
   consentFuture: 'Autorizo voluntariamente a SYNC TALENT a conservar mi perfil profesional y contactarme respecto a futuras oportunidades laborales.',
