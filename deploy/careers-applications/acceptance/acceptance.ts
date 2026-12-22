@@ -9,6 +9,10 @@
 //                                  native applications off: that is acceptance-emergency-stop.sql, which needs nothing from this script.
 //   bun acceptance.ts contained    checks that the project is contained and that nothing can be submitted
 //   bun acceptance.ts cleanup      after acceptance-recover.sql: erases every fictional application (then teardown, finish)
+// ACCEPTANCE_BY_HAND=1 with "run": the bot check refuses an automated browser, so a person submits the five fictional
+// documents on the acceptance page as an Admin and the run takes each application over by the checksum of its file
+// (waits ACCEPTANCE_BY_HAND_FIRST_MIN for the first, then ACCEPTANCE_BY_HAND_NEXT_MIN for the others; a document that
+// does not arrive is reported NOT EXECUTED). After a contained run without applications: acceptance-reopen.sql first.
 // "prepare", "run" and "finish" change the hosted project and refuse to start unless ACCEPTANCE_AUTHORIZED carries the
 // sentence below, which is set only after Elias authorized the Package 6 run. The same script runs unchanged against
 // the local simulation (ACCEPTANCE_TARGET=local): there the sign-in service, storage, Google identity, bot check,
@@ -28,7 +32,7 @@ const SENTENCE = 'Elias authorized the Package 6 hosted acceptance run';
 const WAIT_MIN = Number(env['ACCEPTANCE_SCANNER_WAIT_MIN'] ?? (LOCAL ? 4 : 45));
 const PEOPLE = { admin: 'atlas-acceptance-admin@example.invalid', editor: 'atlas-acceptance-editor@example.invalid', outsider: 'atlas-acceptance-outsider@example.invalid' } as const;
 type Who = keyof typeof PEOPLE;
-interface App { key: string; reference: string; id: string; doc: string; path: string; sha: string; size: number; file: string }
+interface App { key: string; reference: string; id: string; doc: string; path: string; sha: string; size: number; file: string; note?: string }
 interface State { users: Partial<Record<Who, { id: string; password: string }>>; baseline?: Record<string, unknown>; apps: App[]; results: Result[]; started?: string }
 interface Result { id: string; title: string; status: 'PASS' | 'FAIL' | 'NOT EXECUTED'; detail: string; phase: string; where: string }
 
@@ -99,7 +103,43 @@ async function until(what: string, cond: () => Promise<boolean>, minutes = WAIT_
   const end = Date.now() + minutes * 60_000;
   for (;;) { if (await cond()) return; if (Date.now() > end) throw new Error(`not reached within ${minutes} minutes: ${what}`); await pump(); }
 }
+const BY_HAND = env['ACCEPTANCE_BY_HAND'] === '1', HAND_FIRST = Number(env['ACCEPTANCE_BY_HAND_FIRST_MIN'] ?? 40) * 60_000, HAND_NEXT = Number(env['ACCEPTANCE_BY_HAND_NEXT_MIN'] ?? 10) * 60_000;
+let handSince = 0;
+// The application a person submitted with this exact file (found by its checksum), checked like an automated one.
+// When the scanner already handled the document, "in quarantine only" can no longer be observed: its end state is checked instead.
+async function byHand(key: string, file: string): Promise<App> {
+  const bytes = new Uint8Array(readFileSync(join(FIX, file))), end = handSince ? Math.max(Date.now() + 15_000, handSince + HAND_NEXT) : Date.now() + HAND_FIRST;
+  console.log(`WAITING  ${key.toUpperCase()}: ${file}, to be submitted by hand on ${SITE}/admin/acceptance/${SLUG}`);
+  let a: any, d: any;
+  for (;;) {
+    for (const x of await rest(`careers_application_documents?select=${DOC}&sha256=eq.${sha(bytes)}&deleted_at=is.null`)) {
+      if (state.apps.some((y) => y.doc === x.id)) continue;
+      const hit = (await rest(`careers_applications?select=id,reference,status,source,submitted_email,${TEST_JOBS}&id=eq.${x.application_id}`))[0];
+      if (hit) { a = hit; d = x; break; }
+    }
+    if (a) break; if (Date.now() > end) throw new Skip(`${file} was not submitted by hand within the waiting time`); await sleep(3000);
+  }
+  handSince ||= Date.now();
+  need(a.source === 'web_form' && a.status === 'new', 'the hand-submitted application is not a new web-form application');
+  need(LOCAL || /@resend\.dev$/.test(a.submitted_email), 'a hand-submitted application does not use the mail provider\'s test address');
+  need(d.size_bytes === bytes.length, 'the stored document is not the uploaded file');
+  let note = 'submitted by hand';
+  if (d.inspection_status === 'pending' && !d.released_at) {
+    need(d.bucket === 'careers-cv-quarantine' && await stored('careers-cv-quarantine', d.storage_path), 'the file is not in the quarantine bucket');
+    need(!(await stored('careers-cv', d.storage_path)), 'the file is in the staff bucket before any check');
+  } else if (d.released_at) {
+    need(d.inspection_status === 'passed' && d.scan_status === 'clean', 'released without both checks passed');
+    need(await stored('careers-cv', d.storage_path) && !(await stored('careers-cv-quarantine', d.storage_path)), 'a released file is not in the staff bucket only');
+    note += '; the scanner had already released it when it was read, so "in quarantine only" was not observed';
+  } else {
+    need(!(await stored('careers-cv', d.storage_path)), 'an unreleased file is in the staff bucket');
+    note += '; the scanner had already handled it when it was read (not released), so "in quarantine only" was not observed';
+  }
+  const app: App = { key, reference: a.reference, id: a.id, doc: d.id, path: d.storage_path, sha: d.sha256, size: d.size_bytes, file, note };
+  state.apps = state.apps.filter((x) => x.key !== key); state.apps.push(app); save(); return app;
+}
 async function browser(key: string, file: string, future: boolean): Promise<App> {
+  if (BY_HAND) return byHand(key, file);
   // Hosted: the mail provider's own test address (it accepts the message and delivers nowhere; an invented domain would be refused or bounce).
   const pdf = join(FIX, file), bytes = new Uint8Array(readFileSync(pdf)), mail = LOCAL ? `atlas.acceptance.${key}.${randomBytes(3).toString('hex')}@example.invalid` : `delivered+atlas-${key}-${randomBytes(3).toString('hex')}@resend.dev`;
   const p = Bun.spawnSync(['python3', join(HERE, 'acceptance_browser.py')], { env: { ...env, ACC_SITE: SITE, ACC_EMAIL: PEOPLE.admin, ACC_PASSWORD: state.users.admin!.password, ACC_SLUG: SLUG, ACC_PDF: pdf, ACC_FIRST: 'Fictional', ACC_LAST: `Acceptance ${key.toUpperCase()}`,
@@ -207,7 +247,7 @@ if (phase === 'baseline') {
 
   // ---- submissions through the real form in a real browser
   for (const [key, file, future, title] of [['a', 'clean-1.pdf', true, 'clean CV, with consent for future opportunities'], ['b', 'active-content.pdf', false, 'CV with active content (JavaScript)'], ['c', 'antivirus-test.pdf', false, 'CV carrying the harmless antivirus test string']] as const)
-    await check(`A0${'abc'.indexOf(key) + 1}`, `browser: ${title} submitted through the form; stored once, in quarantine only, with the uploaded bytes`, async () => { const a = await browser(key, file, future); return LOCAL ? `verification widget is a stand-in locally (${a.reference})` : a.reference; });
+    await check(`A0${'abc'.indexOf(key) + 1}`, `browser: ${title} submitted through the form; stored once, in quarantine only, with the uploaded bytes`, async () => { const a = await browser(key, file, future); return a.note ? `${a.reference}: ${a.note}` : LOCAL ? `verification widget is a stand-in locally (${a.reference})` : a.reference; });
   await check('A04', 'consents recorded with the notice version; two emails queued per application; nothing public changed', async () => {
     const a = app('a'), consents = await rest(`careers_consents?select=purpose,action,provenance,notice:careers_privacy_notices(version)&application_id=eq.${a.id}&order=purpose`);
     eq(consents.map((c) => `${c.purpose}:${c.action}:${c.provenance}:${c.notice?.version}`), ['recruitment:granted:web_form:ACCEPTANCE-TEST-1', 'talent_pool:granted:web_form:ACCEPTANCE-TEST-1'], 'consents of A');

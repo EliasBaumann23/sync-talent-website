@@ -26,6 +26,9 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON TABLES 
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON FUNCTIONS TO anon, authenticated, service_role;
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON SEQUENCES TO anon, authenticated, service_role;
 SQL
-for f in "$REPO"/supabase/migrations/*.sql; do $P -f "$f" >/dev/null; done
+# Base = the stored migrations up to Migration C. Later stored files are hosted records of Migrations E and F (passed
+# here as arguments, after D, by the tests that need them) and of acceptance-run steps, which need a run's own state.
+BASE_UNTIL=${CAREERS_BASE_UNTIL:-20261218224431}
+for f in "$REPO"/supabase/migrations/*.sql; do n=$(basename "$f"); [ "${n%%_*}" -le "$BASE_UNTIL" ] || continue; $P -f "$f" >/dev/null; done
 for f in "$@"; do $P -f "$f"; done
 echo "local database ready"

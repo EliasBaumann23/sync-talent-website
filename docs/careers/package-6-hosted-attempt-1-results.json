@@ -1,0 +1,286 @@
+{
+ "note": "Hosted run, first attempt, 22 Dec 2026 04:41-05:19 UTC. Stopped and contained: the bot check gave no verification to the automated browser. Fictional data only.",
+ "started": "2026-12-22T04:41:42.679Z",
+ "results": [
+  {
+   "id": "B01",
+   "title": "functions answer; nothing is open without the right caller",
+   "status": "PASS",
+   "detail": "",
+   "phase": "baseline",
+   "where": "HOSTED"
+  },
+  {
+   "id": "P01",
+   "title": "three temporary sign-in identities created (no email is sent to them; they are deleted by \"finish\")",
+   "status": "PASS",
+   "detail": "",
+   "phase": "prepare",
+   "where": "HOSTED"
+  },
+  {
+   "id": "V01",
+   "title": "the fictional vacancy is active and not public: list, direct request, staff-only table, sitemap",
+   "status": "PASS",
+   "detail": "",
+   "phase": "run",
+   "where": "HOSTED"
+  },
+  {
+   "id": "V02",
+   "title": "applications to it are closed for a visitor, an Editor and a person without a role; open for an Admin only",
+   "status": "PASS",
+   "detail": "",
+   "phase": "run",
+   "where": "HOSTED"
+  },
+  {
+   "id": "V03",
+   "title": "bot check: an Admin without a valid verification result gets no upload address",
+   "status": "PASS",
+   "detail": "",
+   "phase": "run",
+   "where": "HOSTED"
+  },
+  {
+   "id": "V05",
+   "title": "acceptance window: only fictional applications are possible (no real native vacancy active, none can be activated: checked by the setup script)",
+   "status": "PASS",
+   "detail": "",
+   "phase": "run",
+   "where": "HOSTED"
+  },
+  {
+   "id": "V04",
+   "title": "no real vacancy accepts applications under the fictional notice",
+   "status": "PASS",
+   "detail": "",
+   "phase": "run",
+   "where": "HOSTED"
+  },
+  {
+   "id": "A01",
+   "title": "browser: clean CV, with consent for future opportunities submitted through the form; stored once, in quarantine only, with the uploaded bytes",
+   "status": "FAIL",
+   "detail": "browser: browser Page.wait_for_function: Timeout 180000ms exceeded. | page: - banner:\n  - link \"Sync Talent\":\n    - /url: /\n    - img \"Sync Talent\"\n  - text: admin\n  - button \"Sign out\"\n- paragraph: Job Management Portal\n- navigation:\n  - link \"Dashboard\":\n    - /url: /admin\n",
+   "phase": "run",
+   "where": "HOSTED"
+  },
+  {
+   "id": "A02",
+   "title": "browser: CV with active content (JavaScript) submitted through the form; stored once, in quarantine only, with the uploaded bytes",
+   "status": "FAIL",
+   "detail": "browser: browser Page.wait_for_function: Timeout 180000ms exceeded. | page: - banner:\n  - link \"Sync Talent\":\n    - /url: /\n    - img \"Sync Talent\"\n  - text: admin\n  - button \"Sign out\"\n- paragraph: Job Management Portal\n- navigation:\n  - link \"Dashboard\":\n    - /url: /admin\n",
+   "phase": "run",
+   "where": "HOSTED"
+  },
+  {
+   "id": "A03",
+   "title": "browser: CV carrying the harmless antivirus test string submitted through the form; stored once, in quarantine only, with the uploaded bytes",
+   "status": "FAIL",
+   "detail": "browser: browser Page.wait_for_function: Timeout 180000ms exceeded. | page: - banner:\n  - link \"Sync Talent\":\n    - /url: /\n    - img \"Sync Talent\"\n  - text: admin\n  - button \"Sign out\"\n- paragraph: Job Management Portal\n- navigation:\n  - link \"Dashboard\":\n    - /url: /admin\n",
+   "phase": "run",
+   "where": "HOSTED"
+  },
+  {
+   "id": "A04",
+   "title": "consents recorded with the notice version; two emails queued per application; nothing public changed",
+   "status": "NOT EXECUTED",
+   "detail": "application A was not submitted",
+   "phase": "run",
+   "where": "HOSTED"
+  },
+  {
+   "id": "G01",
+   "title": "acceptance window after the submissions: still fictional-only; every queued email belongs to a fictional application",
+   "status": "PASS",
+   "detail": "",
+   "phase": "run",
+   "where": "HOSTED"
+  },
+  {
+   "id": "S01",
+   "title": "clean CV: both checks passed for the same file, released to the staff bucket byte for byte, quarantine copy removed",
+   "status": "NOT EXECUTED",
+   "detail": "application A was not submitted",
+   "phase": "run",
+   "where": "HOSTED"
+  },
+  {
+   "id": "S02",
+   "title": "active content: rejected by the inspection, never released, kept away from staff; the application itself is not rejected",
+   "status": "NOT EXECUTED",
+   "detail": "application B was not submitted",
+   "phase": "run",
+   "where": "HOSTED"
+  },
+  {
+   "id": "S03",
+   "title": "antivirus test string: reported infected by the engine, never released",
+   "status": "NOT EXECUTED",
+   "detail": "application C was not submitted",
+   "phase": "run",
+   "where": "HOSTED"
+  },
+  {
+   "id": "S04",
+   "title": "interrupted release: a recorded pair of results without the release step is completed by the next scanner contact",
+   "status": "FAIL",
+   "detail": "browser: browser Page.wait_for_function: Timeout 180000ms exceeded. | page: - banner:\n  - link \"Sync Talent\":\n    - /url: /\n    - img \"Sync Talent\"\n  - text: admin\n  - button \"Sign out\"\n- paragraph: Job Management Portal\n- navigation:\n  - link \"Dashboard\":\n    - /url: /admin\n",
+   "phase": "run",
+   "where": "HOSTED"
+  },
+  {
+   "id": "S05",
+   "title": "abandoned lease: a document locked by a worker that never answers is not touched while locked; afterwards one failed attempt is counted, it is retried after its waiting time, and completes",
+   "status": "FAIL",
+   "detail": "browser: browser Page.wait_for_function: Timeout 180000ms exceeded. | page: - banner:\n  - link \"Sync Talent\":\n    - /url: /\n    - img \"Sync Talent\"\n  - text: admin\n  - button \"Sign out\"\n- paragraph: Job Management Portal\n- navigation:\n  - link \"Dashboard\":\n    - /url: /admin\n",
+   "phase": "run",
+   "where": "HOSTED"
+  },
+  {
+   "id": "S06",
+   "title": "late result after lease expiry is refused; a result needs the ticket of its current lease",
+   "status": "NOT EXECUTED",
+   "detail": "needs the scanner's own Google identity, which this script cannot and must not hold. Executed locally: backend suite P05-P09 (real database).",
+   "phase": "run",
+   "where": "HOSTED"
+  },
+  {
+   "id": "D01",
+   "title": "CV download: Admin and Editor each get the file byte for byte, once per authorization; both steps are in the history",
+   "status": "NOT EXECUTED",
+   "detail": "application A was not submitted",
+   "phase": "run",
+   "where": "HOSTED"
+  },
+  {
+   "id": "D02",
+   "title": "CV download refused: visitor, person without a role, another staff member's authorization, wrong token, quarantined document; no storage address is handed out",
+   "status": "NOT EXECUTED",
+   "detail": "application A was not submitted",
+   "phase": "run",
+   "where": "HOSTED"
+  },
+  {
+   "id": "C01",
+   "title": "concurrency: ten simultaneous uses of one authorization deliver the file exactly once",
+   "status": "NOT EXECUTED",
+   "detail": "application A was not submitted",
+   "phase": "run",
+   "where": "HOSTED"
+  },
+  {
+   "id": "C02",
+   "title": "concurrency: two staff members change the same status at the same moment; one change is stored, nothing is overwritten",
+   "status": "NOT EXECUTED",
+   "detail": "application E was not submitted",
+   "phase": "run",
+   "where": "HOSTED"
+  },
+  {
+   "id": "W01",
+   "title": "withdrawal of the future-opportunities consent: recorded by an Admin with their own session; refused for an Editor",
+   "status": "NOT EXECUTED",
+   "detail": "application A was not submitted",
+   "phase": "run",
+   "where": "HOSTED"
+  },
+  {
+   "id": "E01",
+   "title": "erasure: refused for an Editor; by an Admin the file leaves storage first, then the application is anonymized; a download authorized earlier is useless",
+   "status": "NOT EXECUTED",
+   "detail": "application A was not submitted",
+   "phase": "run",
+   "where": "HOSTED"
+  },
+  {
+   "id": "E02",
+   "title": "concurrency: two erasures of one application at the same moment end in one consistent anonymized record",
+   "status": "NOT EXECUTED",
+   "detail": "application D was not submitted",
+   "phase": "run",
+   "where": "HOSTED"
+  },
+  {
+   "id": "M01",
+   "title": "scheduled maintenance ran from the scanner trigger and recorded each process",
+   "status": "FAIL",
+   "detail": "no successful run of upload_cleanup (runs: 2)",
+   "phase": "run",
+   "where": "HOSTED"
+  },
+  {
+   "id": "M02",
+   "title": "email: the confirmation and the team notification of an application were sent once each",
+   "status": "NOT EXECUTED",
+   "detail": "application B was not submitted",
+   "phase": "run",
+   "where": "HOSTED"
+  },
+  {
+   "id": "K01",
+   "title": "backup: an encrypted copy of a released CV exists and the copy of an erased CV is gone",
+   "status": "NOT EXECUTED",
+   "detail": "application E was not submitted",
+   "phase": "run",
+   "where": "HOSTED"
+  },
+  {
+   "id": "R01",
+   "title": "retention expiry erases an application when its date is reached",
+   "status": "NOT EXECUTED",
+   "detail": "needs months to pass; the date cannot be set by hand (database rule). Executed locally with a controlled clock: backend suite E05.",
+   "phase": "run",
+   "where": "HOSTED"
+  },
+  {
+   "id": "Z01",
+   "title": "all fictional applications erased through the real erasure path; both buckets hold no file of this run",
+   "status": "PASS",
+   "detail": "",
+   "phase": "run",
+   "where": "HOSTED"
+  },
+  {
+   "id": "Z02",
+   "title": "operational figures: the application counters shown to staff do not include any fictional record",
+   "status": "PASS",
+   "detail": "",
+   "phase": "run",
+   "where": "HOSTED"
+  },
+  {
+   "id": "G02",
+   "title": "acceptance window at the end of the run: still fictional-only",
+   "status": "PASS",
+   "detail": "",
+   "phase": "run",
+   "where": "HOSTED"
+  },
+  {
+   "id": "X01",
+   "title": "contained: native applications off, no fictional vacancy open, no temporary staff member active, no real native vacancy active",
+   "status": "PASS",
+   "detail": "",
+   "phase": "contained",
+   "where": "HOSTED"
+  },
+  {
+   "id": "X02",
+   "title": "contained: nothing can be submitted, by a visitor or with the temporary Admin session; no upload address is issued",
+   "status": "PASS",
+   "detail": "",
+   "phase": "contained",
+   "where": "HOSTED"
+  },
+  {
+   "id": "X03",
+   "title": "contained: the real records are as before the run",
+   "status": "PASS",
+   "detail": "",
+   "phase": "contained",
+   "where": "HOSTED"
+  }
+ ]
+}
