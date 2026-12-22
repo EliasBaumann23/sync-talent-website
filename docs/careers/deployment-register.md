@@ -171,3 +171,11 @@ Prepared, not executed on hosted, authorization pending: `acceptance-reopen.sql`
 - Recovery drill against R2 (Cloud Shell, Bun 1.5.0): 21 of 21; export `db/2026-12-22`; 104 rows in 16 tables loaded; 8 erasure records carried forward, restored ledger 10 entries; four erased applications remain anonymized; temporary database and decrypted files destroyed.
 - 8 records for 10 ledger entries (observed in the hosted ledger): 5 `anonymized` rows name 4 applications, 5 `full` rows name 4 people; one record per erased application or person.
 - Not executed: targeted hosted acceptance (window closed, authorization pending). No production launch; production Scheduler paused.
+
+## Package 6 (22 Dec 2026, UTC): targeted hosted acceptance completed and torn down
+
+- 19:16 window opened (`acceptance-targeted-open.sql`, unchanged; vacancy `acceptance-test-run-2`, never public); 19:28 `acceptance-teardown.sql` executed unchanged; `finish`: F10, F11, F12 passed.
+- Result (observed): 19 passed, 0 failed, 0 not executed: B10, P10, T01 to T14, F10 to F12. Report: `docs/careers/package-6-targeted-acceptance-report.md`.
+- Covered on hosted: server-side intake, release of clean CVs, antivirus verdict (T04), encrypted backup copy (T05), backup removal on erasure (T06), recovery of a lost file (T07), no restore of erased or unreleased data (T08), export and erasure records (T09, T14), email accepted by the provider (T12), four maintenance processes (T11).
+- Not verified: the three restore answers shown in Cloud Shell, email delivery events and inbox receipt, Scheduler state and the `stop` command (owner side).
+- Final state: applications off, fictional vacancies archived, temporary identity deleted, 0 un-erased applications, 0 stored files. No production launch.
