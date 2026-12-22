@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 # Stand-in for "npx supabase" (tests only). The "deployed project" is the folder $STANDIN_STORE.
 import json, os, re, shutil, sys
+TYPE_ONLY = r'''(?m)^[ \t]*(?:import|export)\s+type\s+(?:\{[^}]*\}|\*(?:\s+as\s+\w+)?|\w+)\s*from\s*['"][^'"]+['"]'''
 def closure(root, name):
     seen, queue = set(), [os.path.join(dp, f) for dp, _, fs in os.walk(os.path.join(root, name)) for f in fs]
     while queue:
         f = os.path.normpath(queue.pop())
         if f in seen or not os.path.isfile(f): continue
         seen.add(f)
-        for m in re.finditer(r'''(?:\bfrom\s*|\bimport\s*\(?\s*)['"](\.{1,2}/[^'"]+)['"]''', open(f, errors='ignore').read()): queue.append(os.path.join(os.path.dirname(f), m.group(1)))
+        for m in re.finditer(r'''(?:\bfrom\s*|\bimport\s*\(?\s*)['"](\.{1,2}/[^'"]+)['"]''', open(f, errors='ignore').read() if os.environ.get('STANDIN_KEEP_TYPES') else re.sub(TYPE_ONLY, '', open(f, errors='ignore').read())): queue.append(os.path.join(os.path.dirname(f), m.group(1)))
     return sorted(os.path.relpath(f, root) for f in seen)
 E = os.environ.get
 a = sys.argv[1:]; i = a.index('supabase'); s = a[i + 1:]; store = os.environ['STANDIN_STORE']; cwd = os.path.join(os.getcwd(), 'supabase', 'functions')
@@ -32,6 +33,7 @@ elif s[:2] == ['functions', 'deploy']:
         os.makedirs(os.path.dirname(os.path.join(store, s[2], rel)), exist_ok=True); shutil.copyfile(os.path.join(cwd, rel), os.path.join(store, s[2], rel))
     if E('STANDIN_TAMPER') == s[2]: open(os.path.join(store, s[2], s[2], 'index.ts'), 'a').write('\n// changed after deployment\n')
     if E('STANDIN_TAMPER_SHARED') == s[2]: open(os.path.join(store, s[2], '_shared', 'careers', 'ports.ts'), 'a').write('\n// changed after deployment\n')
+    if E('STANDIN_TAMPER_TYPE') == s[2]: open(os.path.join(store, s[2], '_shared', 'careers', 'retention.ts'), 'a').write('\n// changed after deployment\n')
     if E('STANDIN_EXTRA') == s[2]: open(os.path.join(store, s[2], '_shared', 'careers', 'not-reviewed.ts'), 'w').write('// extra\n')
 elif s[:2] == ['functions', 'delete']:
     if E('STANDIN_FAIL_DELETE') or not os.path.isdir(os.path.join(store, s[2])): sys.exit(1)
