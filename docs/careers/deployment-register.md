@@ -141,3 +141,11 @@ First hosted run 04:41 to 05:19 UTC: 14 checks passed, 6 failed, 15 not executed
 State verified read-only at 05:53 to 06:02 UTC: native applications off, fictional vacancy `acceptance-test-run-1` closed, temporary Admin and Editor registrations inactive, 3 temporary sign-in identities kept (deleted by the last step of the run), 0 applications, candidates, documents, upload attempts and stored files, `acceptance.ts contained` X01 to X03 passed. The window was not reopened.
 
 Prepared, not executed on hosted, authorization pending: `acceptance-reopen.sql`, `ACCEPTANCE_BY_HAND=1`, `acceptance.ts resume`, `restore_fixtures.sh`. Checkpoint, results and the continuation steps: `docs/careers/package-6-checkpoint.md`, `docs/careers/package-6-hosted-checkpoint.json`, `docs/careers/package-6-hosted-attempt-1-results.json`.
+
+## Package 6 (22 Dec 2026, UTC): hosted acceptance run 2 completed and torn down
+
+- 16:59 window reopened (`acceptance-reopen.sql`); four fictional applications submitted by hand by Elias; file 5 blocked by his antivirus, not bypassed.
+- 17:27 `acceptance-teardown.sql` executed unchanged; `acceptance.ts finish`: F01, F02, F03 passed. Nothing deployed, no schema migration.
+- Result: 29 passed, 1 failed (M01), 8 not executed. Report and findings: `docs/careers/package-6-hosted-acceptance-report.md`.
+- Final state (observed): applications off, fictional vacancy archived, 1 account, 0 un-erased applications, 0 stored files.
+- Open: backup store probably not configured on hosted (not verified; the 04:23 UTC "gate passed" statement is withdrawn); M01; A03/S03 not executed. No production launch authorized; production Scheduler paused (as reported by Elias, not verified from here).
