@@ -135,3 +135,7 @@ USD 0 for this cycle; nothing provisioned by Lovable. Elias activated two accoun
 | Cloudflare R2 | active, usage-based conditions accepted (owner-reported) | 10 GB and 1 million write-type operations a month free (read 12 Dec) | USD 0 (about 0.5 GB at 1,000 applications a month) | USD 5 budget alert (owner-reported) |
 
 The erasure records added in this cycle are a few hundred bytes each and need two write-type operations per erasure; they do not change the estimate. The acceptance run sends about 10 test emails and stores a few small objects. A hosted recovery drill needs a second Supabase project (free plan allows two active projects per organization by list, not verified for this account); no cost is proposed.
+
+## Update 22 Dec 2026: Supabase Pro active (owner-reported)
+
+Supabase Pro was activated by Elias on 22 Dec 2026: USD 25 a month base (about USD 300 a year), Spend Cap on. This supersedes the "not approved" and "Free plan" entries above for Supabase. A Micro compute upgrade was initiated; its completion and any effect on the amount are not confirmed. Enter the actual amount from the first invoice. No other paid service was activated.

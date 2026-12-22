@@ -3,8 +3,20 @@
 One place for running the Careers module. Detailed procedures stay in the documents named in each section.
 Status words: **deployed** (on the hosted project), **prepared** (in the repository, not deployed), **not built**.
 
+## 0. Architecture and service inventory
+| Service | Used for | Account detail | Cost |
+| --- | --- | --- | --- |
+| Netlify | public site and staff portal; auto publishing locked, publication by hand | production `sync-talent.io` | see cost register |
+| Supabase (Pro, Spend Cap on) | database, staff sign-in, private CV storage, functions `careers-apply`, `careers-scanner`, `careers-staff`, `careers-housekeeping` | project `whshftshatlasonqjsxe` | USD 25 a month base (O); Micro compute not confirmed |
+| Google Cloud | private scanner service and its Scheduler job `careers-scanner-poll` | project `sync-talent-atlas-scanner`, `us-east4` | usage; from invoices |
+| Cloudflare | R2 (encrypted export and CV copies, erasure records), Turnstile on the form | R2 US jurisdiction | usage; from invoices |
+| Resend | candidate confirmation, team notification, emergency erasure notice | sending-only key | see cost register |
+The site never holds the backend key; privileged work runs in the Supabase functions; the scanner holds no Supabase
+credential. Staff access is decided by `careers_role()` alone. Provider backups (Pro) are additional, not a replacement
+for R2.
+
 ## 1. Staff access and two-step sign-in
-- Sign-in: `/admin/login`, email and password, then a six-digit code from an authenticator app (`/two-step`). Prepared.
+- Sign-in: `/admin/login`, email and password, then a six-digit code from an authenticator app (`/two-step`). Deployed; enforced by the database and the staff functions since 22 Dec 2026.
 - Roles: Admin and Editor, kept in the staff register (`careers_admin_users`), never in the profile. Public sign-up is off.
   A new staff member is created by the project owner in the Supabase dashboard and added to the register by an
   authorized database step; least privilege (Editor unless Admin tasks are needed). Each addition needs Elias's authorization.
@@ -109,6 +121,9 @@ Status words: **deployed** (on the hosted project), **prepared** (in the reposit
 - Monthly: Supabase invoice, Google Cloud billing report for the scanner project, Cloudflare R2 usage, Resend usage.
   Enter actual amounts in `docs/infrastructure-cost-register.md`. Annual ceiling MXN 200,000; any new paid service
   needs Elias's approval.
+- Known recurring: Supabase Pro USD 25 a month base (active 22 Dec 2026, O). Controls: Supabase Spend Cap on; one
+  project in the plan; scanner started only by its Scheduler job; R2 and Resend within their free allowances as long
+  as the invoices show it. A compute add-on changes the Supabase amount: check the first invoice.
 
 ## 12. Credential rotation
 | Credential | Where | After rotating |
@@ -130,3 +145,30 @@ Rotate at once after an incident or when someone with access leaves; otherwise y
   installed, never redeploy functions older than the final execution package: roll enforcement back first.
 - Site: publish the previous version in Netlify.
 - Every use is recorded in the deployment register.
+
+## 14. Known limitations and accepted risks
+- One Admin account; recovery through the second authenticator or the project owner (section 1).
+- Client-transfer authorization and rights requests are manual workflows (sections 4, 5); deadlines tracked by hand.
+- Emergency erasure during a backup outage was qualified in isolation only; the notice email is then the only
+  evidence outside database and store (section 6).
+- Email delivery (bounces, complaints) is visible only in the Resend dashboard.
+- Not executed on hosted: infected file through the public form (server-side detection verified); S04, S05, S06, R01.
+- The backup snapshot test E13 is timing-sensitive under load; thresholds unchanged.
+- Session limits (12 hours, 1 hour idle) are set; their actual expiry was not tested.
+- Three development-tool advisories remain; none is in a built file.
+- Six database advisor notes, assessed as no or low risk (`package-6-final-report.md`).
+Full register: `launch-readiness.md`.
+
+## 15. Maintenance responsibilities
+| When | What | Who |
+| --- | --- | --- |
+| Weekly | last `cv_backup` and `backup_verify` runs clean; `gcp-operator.sh records` answers `"pending":0`; Resend dashboard | Elias |
+| Monthly | invoices into the cost register; staff register still correct; Supabase advisor | Elias |
+| Every six months | recovery drill (`gcp-operator.sh drill`); dependency audit (`bun audit`) | Elias, Lovable |
+| Yearly, and after an incident or a departure | credential rotation (section 12) | Elias |
+| On a new Privacy Notice version | new `privacy-notice-vN.ts`, publish, register; never edit a published version | Elias, Lovable |
+| Any hosted change | rehearsal, fingerprint, authorization, entry in the deployment register | Elias, Lovable |
+
+## 16. Publication, activation and rollback
+Sequence: `launch-readiness.md` section 6. Rollback of each part: section 13. Order of rollback is the reverse of
+activation: Scheduler paused, applications off, then the site, then (only if needed) enforcement before functions.

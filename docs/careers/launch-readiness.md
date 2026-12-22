@@ -14,10 +14,10 @@ Operator steps, package and decisions of the final execution phase: `final-execu
 | B1b | Short-form notice in the form | wording proposed (`privacy-notice-simplified-v1-proposal.md`), not approved, not in the site | form shows the confidentiality sentence, a link, the version, both consents and one sentence quoted from section 7 | supply the short-form wording if legal requires it | — | Elias | — |
 | B1c | Client-transfer authorization record | manual written-consent workflow accepted for the initial release (decision 22 Dec) | consent records allow only `recruitment` and `talent_pool` | follow handbook section 4 (email plus note) | evidence lives in email and notes, not in a dedicated record | Elias | — |
 | B1d | Rights-request register screen | manual workflow accepted for the initial release (decision 22 Dec) | table exists, no screen | handbook section 5 | deadlines tracked by hand | Elias | — |
-| B2 | Two-step sign-in screens | live; used on hosted | operator evidence 22 Dec: two authenticators enrolled (20:09:09, 20:11:10 UTC), both tested in separate sessions, recovery through the second confirmed | sign out and in once after enforcement (G5) | — | Elias | — |
+| B2 | Two-step sign-in screens | live; used on hosted | O 22 Dec: two authenticators enrolled and tested; G5 confirmed (sign-out, sign-in with a code, Positions and Applications); sign-in again after the dashboard changes and after the password change | — | — | Elias | — |
 | B2a | Backend enforcement (Migration G, staff functions) | installed and qualified on hosted, 22 Dec 2026 | functions deployed, 53 of 53 files match; fingerprint `0ffcdb61…adeb` equals the rehearsal; post-check as documented; Q01 to Q09 and F01 pass | — | acceptance scripts' temporary Admin cannot act without an authenticator | Elias, Lovable | rollback text in the migration file, then the functions (never the other way round) |
-| B3 | Password rules, leaked-password check, session limits | not done | read-only check: sign-up off, anonymous off | dashboard checklist, section 3 | plan requirement for two controls not confirmed | Elias | switch back in the dashboard |
-| B4 | Supabase Pro | not purchased | pricing read today | section 4 | Free pauses after a week of inactivity | Elias | downgrade at period end |
+| B3 | Password rules, leaked-password check, session limits | done (O 22 Dec); advisor finding gone (verified 21:21 UTC) | O: length 12, four character classes, leaked-password protection, secure email and password change, current password required, time-box 12 h, inactivity 1 h, token 3600 s, refresh reuse 10 s with compromise protection; advisor now lists 6 findings, the leaked-password one is no longer among them | confirm the reset-link address is in the redirect list and the owner Supabase account has two-step sign-in (not reported) | actual expiry of the session limits not tested | Elias | switch back in the dashboard |
+| B4 | Supabase Pro | active (O 22 Dec), USD 25 a month base, Spend Cap on | operator report; not readable from here | confirm the Micro compute upgrade completed; enter the first invoice in the cost register | Micro compute: initiated, NOT VERIFIED | Elias | downgrade at period end |
 | B5 | Dependencies | implemented; locally tested; the 3 remaining advisories accepted (not in any built file) | 96 → 3 advisories (2 moderate, 1 low, development tools only); `/mcp` endpoint and its package removed (Elias's choice); build, 67 site tests, 7 browser checks | publish with the site | 3 remain (development tools) | Lovable | restore `package.json`, `bun.lock` |
 | B6 | Handbook | done | `operations-handbook.md` | read and correct | — | Elias | — |
 | B7 | Emergency erasure during a backup outage | isolated qualification accepted (decision 22 Dec) | section 5 | — | never exercised on hosted | Elias | — |
@@ -26,7 +26,7 @@ Operator steps, package and decisions of the final execution phase: `final-execu
 | R2 | S04, S05, S06, R01 | locally tested only, accepted | Package 6 report | — | — | — | — |
 | R4 | Email delivery events | not verifiable with the restricted key, accepted | provider acceptance verified (T12) | Resend dashboard | — | Elias | — |
 | R6 | Timing-sensitive backup check E13 | known limitation, accepted; thresholds unchanged | section 5 | — | may report fewer snapshots under load | — | — |
-| R7 | Automatic publication by Netlify | **open: owner decision** | `final-execution-package.md` section 2 | lock auto publishing or accept it | every saved change may go live by itself | Elias | publish the previous deploy |
+| R7 | Automatic publication by Netlify | closed: locked (O 22 Dec), production at `main@2008210` | operator report | every publication is a deliberate, authorized act | not readable from here | Elias | publish the previous deploy |
 | R5 | Cloud cost from invoices | not verified | — | first invoices | — | Elias | — |
 
 ## 2. Staff access paths reviewed for two-step enforcement
@@ -83,17 +83,42 @@ Recovery drill R05 (hosted R2 data, isolated database, O): no ledger without the
 Remaining risk: the email is the only evidence outside database and store. Compensating controls: mailbox retention,
 Admin-only use, the "not complete" answer, the weekly `records` check, handbook section 6.
 
-## 6. Publication and activation checklist (each step needs Elias's authorization)
+## 6. Remaining sequence to launch (state of 22 Dec 2026, 21:21 UTC; each step needs Elias's authorization)
 
-1. Publish the site (dependency updates, two-step screens, endpoint removed). Rollback: previous version.
-2. Elias signs in, registers two authenticators, tests sign-out and sign-in with each, and the recovery by removing one.
-3. Deploy the staff functions with the session check (new verified package). Rollback: previous package.
-4. Supabase Pro; dashboard checklist.
-5. Hosted rehearsal of Migration G (rolled back), then Migration G; fingerprint recorded. Check: a password-only
-   session is refused by the portal and by `careers-staff`.
-6. Legal approval of the notice; publish it with the date; register the version; check both languages are in force.
-7. Closed-state check: applications off, no fictional vacancy active, 0 pending erasure records, last backup run clean.
-8. Applications on, first real native vacancy approved and published.
-9. Production Scheduler resumed.
-10. First day: one run of every maintenance process succeeded; first application seen end to end; email received.
+Done: dependency updates and two-step screens built; staff functions deployed and compared; two authenticators;
+Migration G installed and qualified; Supabase Pro and the dashboard checklist (O); Netlify locked (O).
+
+1. Elias: confirm the Micro compute upgrade, the reset-link redirect address and two-step sign-in on the owner accounts.
+2. Elias: legal approval of Privacy Notice v1.0 (en, es), decision on the short form, effective date.
+3. Lovable, on authorization: move the notice from `preparedNotices` to `publishedNotices` with the date (and the short
+   form if approved); typecheck, site tests, checksum test. No wording change.
+4. Elias: publish that commit in Netlify by hand (the lock stays on). Check `/careers/privacy` in both languages.
+   Rollback: publish the previous deploy.
+5. Lovable, on authorization: register the version in the database (`scripts/careers/privacy-notice.ts` prints the
+   statement; append-only). Check both languages are in force and supersede `ACCEPTANCE-TEST-1`.
+6. Lovable: closed-state check (applications off, no fictional vacancy active, 0 pending erasure records, last backup
+   and backup check clean, enforcement on, fingerprint recorded).
+7. On authorization: applications on (`proposed-native-switch-on.sql`), first real native vacancy approved and published.
+8. Elias: resume the production Scheduler (`gcloud scheduler jobs resume careers-scanner-poll --location us-east4
+   --project sync-talent-atlas-scanner`).
+9. First day: one run of every maintenance process succeeded; first application seen end to end; emails received;
+   Resend dashboard checked.
 Stop at any step: applications off and Scheduler paused (handbook section 13).
+
+## 7. Final technical acceptance (consolidated; no test repeated for this summary)
+
+| Evidence | Result | Where |
+| --- | --- | --- |
+| Package 6 targeted hosted acceptance | 19 passed, 0 failed, 0 not executed | `package-6-targeted-acceptance-report.md` |
+| Recovery drill, isolated database, actual R2 export | 21 of 21 (O) | deployment register |
+| Encrypted CV restore; refusal for erased and infected documents | restored / refused / refused (O) | deployment register |
+| Hosted antivirus qualification | test document reported infected, never released (T04) | targeted report |
+| Migration G hosted qualification | Q01 to Q09, F01 | deployment register |
+| Admin sign-in with a code, password change, sign-in again | successful (O) | deployment register |
+| Closed state, read 21:21 UTC 22 Dec | 1 account, 0 test identities, 2 authenticators, 1 two-step session, 0 active vacancies, applications off, enforcement on, only `ACCEPTANCE-TEST-1` notices recorded | this register |
+
+Limitations kept as documented: A03 through the form not executed; S04, S05, S06, R01 local only; emergency erasure
+during a backup outage local only (section 5); email delivery events and inbox receipt not verifiable from here;
+E13 timing sensitivity; session-limit expiry not tested; Micro compute not verified; Scheduler, Netlify and Supabase
+plan state are operator reports; cloud cost from invoices not verified. Advisor (21:21 UTC): 6 security findings,
+assessment unchanged from `package-6-final-report.md` (2 no risk, 4 low); 9 performance notes, not blocking.
