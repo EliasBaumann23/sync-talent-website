@@ -86,3 +86,7 @@ Authorized by Elias with archive `careers-applications-package-5-rev1.zip` (SHA-
 | Production Scheduler paused | NOT VERIFIED from here (Google Cloud is reachable only from Elias's Cloud Shell; the scripts check it) | NV |
 
 Finding: `gcp-deploy.sh` in the Rev1 archive expects the scanner at `scanner/`, the archive holds it at `services/careers-scanner/`. The script stops before changing anything. Workaround without altering any archived file: copy that folder to `scanner/` in Cloud Shell (the manifest still verifies; the copy is compared with `diff -r`).
+
+## Package 6 (22 Dec 2026, UTC): archive delivery finding
+
+Elias's download of `careers-applications-package-5-rev1.zip` had SHA-256 `a5ffbcaf…9d8b` and an empty `deploy` folder after `Expand-Archive` (Windows PowerShell 5.1). The stored file in Files was re-read: SHA-256 `fd4d3312…ed4b`, 396,132 bytes, 119 manifest entries verify, all deploy files present. Cause of the differing download: NOT IDENTIFIED from here (the downloaded bytes are not visible to Lovable). Delivered instead `careers-applications-package-5-rev1-windows.zip` (SHA-256 `541bdc5e9cab262ee1c335009edfc67cfbc66e35523536a40cac97cc3724924e`, 390,094 bytes, 120 files = 119 + manifest, no directory entries): same 120 files, byte-identical, same `MANIFEST.sha256`; only the container differs. Extraction and the manifest check were run with PowerShell 7.6 `Expand-Archive` on Linux; Windows PowerShell 5.1 itself NOT VERIFIED. No hosted change in this step.
