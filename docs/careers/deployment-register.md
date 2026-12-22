@@ -250,3 +250,13 @@ Verified by Lovable: both live texts contain the approved wording exactly; versi
 `2e8dd0dd7a58e3eddbda0137428cde2cc125df77889f4ee88f4b997531de18e4`; v1.0 is the version in force for both languages;
 the test notices remain, unselected. Nothing else changed on hosted: applications off, no vacancy active, Scheduler
 not touched, no function deployed, no setting changed. Closed-state check: `launch-readiness.md` section 6.
+
+### 22 Dec 2026 22:36 UTC — activation gate: NO-GO, applications remain off
+Operator evidence (O): Scheduler `careers-scanner-poll` ENABLED, every 15 minutes, no temporary jobs. Read-only check at
+22:36 UTC: since the resume only `email_retry` (3 runs, 0 failed) and `upload_cleanup` (1 run, 0 failed) have run; no
+`cv_backup` or `backup_verify` run after the resume (last: 19:27 UTC), so the backup gate is NOT VERIFIED. `configured:true`
+and pending erasure records are not readable from the database; operator reading required. Passed: two-step enforcement on,
+1 account, 0 test identities, 2 authenticators, notice `ST-PRIVACY-CAREERS-v1.0` selected in en and es with the approved
+checksums, 0 active or public vacancies, 0 stored files, 0 un-erased applications, email queue unchanged (10 sent, 4 dead,
+none new). `careers_native_applications_enabled()` unchanged (`SELECT false`). Nothing changed on the hosted system.
+Credit balance read before the check: 3.19.
