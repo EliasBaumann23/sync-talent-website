@@ -20,7 +20,12 @@ $P -c "INSERT INTO auth.mfa_factors(user_id,factor_type,status) VALUES ('$A','to
 OUT=$($P -f "$G" 2>&1); ok "refused while no Admin has two confirmed authenticators" 'echo "$OUT" | grep -q "two confirmed authenticators"'
 ok "a refused run changed nothing" '[ "$(as "$(claims $A aal1)" "SELECT public.careers_role()")" = admin ]'
 $P -c "INSERT INTO auth.mfa_factors(user_id,factor_type,status) VALUES ('$A','totp','verified')"
+R="$REPO/docs/careers/migration-g-hosted-rehearsal.sql"; FPQ="$REPO/docs/careers/migration-b-fingerprint.sql"; fpnow() { $P -f "$FPQ" | cut -d'|' -f1; }
+FP0=$(fpnow); RO=$($P -f "$R" 2>&1); ok "hosted rehearsal file: passes and reports both fingerprints" 'echo "$RO" | grep -q "REHEARSAL_RESULT passed" && echo "$RO" | grep -q "before: $FP0 "'
+ok "the rehearsal kept nothing (role as before, fingerprint as before)" '[ "$(as "$(claims $A aal1)" "SELECT public.careers_role()")" = admin ] && [ "$(fpnow)" = "$FP0" ]'
 OUT=$($P -f "$G" 2>&1); ok "installed once the preconditions hold" 'echo "$OUT" | grep -q "two-step sign-in enforced"'
+ok "the installed fingerprint equals the rehearsal's own value and differs from before" '[ "$(fpnow)" = "$(echo "$RO" | sed -n "s/.*with enforcement: \(.*lines)\) \. Nothing.*/\1/p")" ] && [ "$(fpnow)" != "$FP0" ]'
+ok "the read-only post-check answers as documented" '[ "$($P -f "$REPO/docs/careers/migration-g-postcheck.sql")" = "t|sync_careers_role_reader|t|t|$($P -c "SELECT has_function_privilege('"'"'anon'"'"', '"'"'public.careers_role()'"'"'::regprocedure, '"'"'execute'"'"')")|t|2|0" ]'
 ok "a password-only Admin session (also one opened earlier) has no role" '[ -z "$(as "$(claims $A aal1)" "SELECT public.careers_role()")" ]'
 ok "a session without a level has no role" '[ -z "$(as "$(claims $A)" "SELECT public.careers_role()")" ]'
 ok "a two-step Admin session is Admin" '[ "$(as "$(claims $A aal2)" "SELECT public.careers_role()")" = admin ]'

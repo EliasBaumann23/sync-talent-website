@@ -193,3 +193,11 @@ Prepared, not executed on hosted, authorization pending: `acceptance-reopen.sql`
 - Privacy Notice `ST-PRIVACY-CAREERS-v1.0` prepared, unpublished, unregistered; checksums en `1fbfdee4d62175bf28d9dc36a2994279cb31a04bac9d866dc6ea5802214bf32f`, es `2e8dd0dd7a58e3eddbda0137428cde2cc125df77889f4ee88f4b997531de18e4`.
 - Staged function source now differs from the deployed functions in `_shared/careers/session.ts`; a new verified package is needed before the next function deployment.
 - Handbook `operations-handbook.md`; register and activation checklist `launch-readiness.md`.
+
+## Final execution phase (22 Dec 2026, UTC): package prepared, nothing deployed or changed on hosted
+
+- Owner decisions recorded in `final-execution-package.md` (layout correction approved; manual workflows, three development-tool advisories, isolated emergency-erasure qualification and the E13 limitation accepted; no second Admin; Pro purchased by the owner).
+- Read-only state about 19:55: applications off; no active vacancy; 1 account, 1 active Admin, 0 authenticators; `careers_role()` as installed on 7 Dec; only `ACCEPTANCE-TEST-1` notices registered.
+- Site: live `/admin/login` served 1 of 5 entry files of a build of the current source at 19:56; automatic publication by Netlify NOT VERIFIED either way (open owner decision).
+- Prepared: `migration-g-hosted-rehearsal.sql`, `migration-g-postcheck.sql` (local 17 of 17 with the migration and its rollback), `mfa-qualify.ts` with two SQL steps (code generator verified against RFC 6238; hosted phases not tested), simplified notice proposal (not published).
+- Staff backend package `careers-final-execution-package.zip` (SHA-256 `a5112588ff491917a514a1f20c0aa2bb40b5b8bfece214533429aa07babddb49`, 125941 bytes, 40 files plus `SHA256SUMS.txt`): one function file differs from the deployed package (`_shared/careers/session.ts`), 25 identical; deployment script identical. The archive does not contain its own description's checksum line: the copy of `final-execution-package.md` inside names the register for it.

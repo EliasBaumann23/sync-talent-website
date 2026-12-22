@@ -22,3 +22,5 @@ Package 6 remediation (22 Dec 2026): `gcp-operator.sh` (scheduler, records, even
 Local simulation of the whole acceptance sequence: `bash tests/careers/acceptance/run_local.sh` (never contacts hosted).
 
 Migrations E and F must be installed before the deployment. Tests of these scripts: `tests/careers/deploy/run.sh` (stand-in CLI), `tests/careers/acceptance/run_interruptions.sh` (eight interruption scenarios, local simulation).
+
+Final execution phase (22 Dec 2026): `mfa-qualify.ts` with `mfa-qualify-open.sql` and `mfa-qualify-close.sql` (hosted qualification of two-step enforcement; changes hosted, needs authorization; `status` and `selftest` are read-only). Sequence: `docs/careers/final-execution-package.md`.

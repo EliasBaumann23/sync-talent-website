@@ -12,6 +12,8 @@ Status words: **deployed** (on the hosted project), **prepared** (in the reposit
 - Lost one authenticator: sign in with the other, remove the lost one, add a new one.
 - Lost both: the Supabase project owner opens Authentication → Users → the person, removes the authenticator factors,
   the person signs in with the password and registers again at `/two-step`. Record date, person and reason.
+  Only while the person is present and identified, and with a password change in the same sitting: for that moment
+  the password alone is enough to register an authenticator.
 - Forgotten password: "Forgot password?" on the sign-in page; with an authenticator registered the new password also
   needs a code.
 - Owner account: the Supabase, Google Cloud, Cloudflare, Resend and Netlify accounts each need their own two-step
@@ -43,6 +45,8 @@ Status words: **deployed** (on the hosted project), **prepared** (in the reposit
 - The system has no record type for this authorization (not built). Until it has: keep the email, and add a note to
   the application: "Client transfer authorized on DATE for COMPANY, OPPORTUNITY; email kept in the careers mailbox."
   A refusal is recorded the same way. No note, no presentation.
+  Accepted as the workflow of the initial release (22 Dec 2026). The emails stay in the careers mailbox for as long
+  as the application exists; an authorization covers one company and one opportunity only.
 
 ## 5. Retention, withdrawal and erasure
 - Automatic, daily: an application is erased 12 months after its vacancy closed; with Talent Pool consent, 24 months
@@ -51,6 +55,11 @@ Status words: **deployed** (on the hosted project), **prepared** (in the reposit
 - Rights requests (access, rectification, cancellation, objection) arrive at careers@sync-talent.io. Verify identity,
   answer within 20 days, carry out within the following 15 days. The request register has no screen yet (not built):
   log each request in a note on the application and keep the email.
+  Accepted as the workflow of the initial release (22 Dec 2026). Deadline tracking: on the day of receipt put two
+  entries in the careers calendar, "answer by" (day 20) and, once granted, "carried out by" (15 days later); the note
+  states date received, right requested, identity check, decision, date answered, date carried out. Evidence: the
+  request, the identity proof seen (do not store a copy of an identity document), the answer and the note are kept;
+  for an erasure the system's erasure record is the proof and the emails are kept without the erased details.
 - Erasure: Admin, on the application, with the reason. It removes the files and their backup copies, anonymizes the
   record, and writes an erasure record to the backup store first. Erasure cannot be undone.
 
@@ -117,6 +126,7 @@ Rotate at once after an incident or when someone with access leaves; otherwise y
 - Applications off: `proposed-native-switch-off.sql`. Public vacancy pages keep working.
 - Scheduler: pause (section 7).
 - Functions: redeploy the previous verified package with `supabase-deploy-package5.ps1` from that package's folder.
-- Two-step enforcement: the rollback text at the end of `proposed-applications-migration-g.sql`.
+- Two-step enforcement: the rollback text at the end of `proposed-applications-migration-g.sql`. While enforcement is
+  installed, never redeploy functions older than the final execution package: roll enforcement back first.
 - Site: publish the previous version in Netlify.
 - Every use is recorded in the deployment register.

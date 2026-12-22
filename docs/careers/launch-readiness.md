@@ -3,27 +3,30 @@
 Status words: **deployed** (hosted), **verified** (checked on hosted), **locally tested**, **implemented** (code only),
 **prepared** (not executed), **not tested**, **not built**. O = reported by Elias. Package 6 evidence and limitations:
 `package-6-final-report.md`. Handbook: `operations-handbook.md`. The hosted project is closed; nothing here was deployed.
+Operator steps, package and decisions of the final execution phase: `final-execution-package.md` (it supersedes sections 3 and 6 below where they differ).
 
 ## 1. Blocker register
 
 | # | Requirement | Status | Evidence | Operator action left | Risk or limitation | Owner | Rollback |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| B1 | Privacy Notice v1.0 public in en and es | implemented, not published; locally tested | wording equals the documents word for word (checksums en `1fbfdee4…f32f`, es `2e8dd0dd…18e4`); page shows no notice | legal approval; confirm the layout correction in section 3; authorize publication date | checksums change if a word changes | Elias | remove the published entries, republish |
+| B1 | Privacy Notice v1.0 public in en and es | implemented, not published; locally tested | wording equals the documents word for word (checksums en `1fbfdee4…f32f`, es `2e8dd0dd…18e4`); page shows no notice | legal approval; authorize publication date (layout correction approved 22 Dec) | checksums change if a word changes | Elias | remove the published entries, republish |
 | B1a | Notice registered in the database | prepared | `scripts/careers/privacy-notice.ts` prints the statement | authorize after publication | form stays closed until registered | Elias, Lovable | none needed (append-only; a newer version supersedes) |
-| B1b | Short-form notice in the form | not built: no wording supplied | form shows the confidentiality sentence, a link, the version, both consents and one sentence quoted from section 7 | supply the short-form wording if legal requires it | — | Elias | — |
-| B1c | Client-transfer authorization record | not built | consent records allow only `recruitment` and `talent_pool` | follow handbook section 4 (email plus note) | evidence lives in email and notes, not in a dedicated record | Elias | — |
-| B1d | Rights-request register screen | not built | table exists, no screen | handbook section 5 | deadlines tracked by hand | Elias | — |
+| B1b | Short-form notice in the form | wording proposed (`privacy-notice-simplified-v1-proposal.md`), not approved, not in the site | form shows the confidentiality sentence, a link, the version, both consents and one sentence quoted from section 7 | supply the short-form wording if legal requires it | — | Elias | — |
+| B1c | Client-transfer authorization record | manual written-consent workflow accepted for the initial release (decision 22 Dec) | consent records allow only `recruitment` and `talent_pool` | follow handbook section 4 (email plus note) | evidence lives in email and notes, not in a dedicated record | Elias | — |
+| B1d | Rights-request register screen | manual workflow accepted for the initial release (decision 22 Dec) | table exists, no screen | handbook section 5 | deadlines tracked by hand | Elias | — |
 | B2 | Two-step sign-in screens | implemented; locally tested in part | 5 unit tests; pages redirect without a session (browser); enrolment and code entry **not tested** against the real sign-in service | publish the site (needs authorization); enrol two authenticators; test recovery | first real use is the hosted enrolment | Lovable, Elias | previous site version |
-| B2a | Backend enforcement (Migration G, staff functions) | prepared; locally tested | `tests/careers/mfa`: 13 of 13 (database), 9 of 9 (functions) | authorize function deployment, hosted rehearsal, then Migration G | acceptance scripts' temporary Admin will need an authenticator afterwards (not built) | Lovable | rollback text in the migration file |
+| B2a | Backend enforcement (Migration G, staff functions) | prepared with rehearsal, post-check, hosted qualification and package; locally tested | `tests/careers/mfa`: 17 of 17 (database), 9 of 9 (functions) | authorize function deployment, hosted rehearsal, then Migration G | acceptance scripts' temporary Admin will need an authenticator afterwards (not built) | Lovable | rollback text in the migration file |
 | B3 | Password rules, leaked-password check, session limits | not done | read-only check: sign-up off, anonymous off | dashboard checklist, section 3 | plan requirement for two controls not confirmed | Elias | switch back in the dashboard |
 | B4 | Supabase Pro | not purchased | pricing read today | section 4 | Free pauses after a week of inactivity | Elias | downgrade at period end |
-| B5 | Dependencies | implemented; locally tested | 96 → 3 advisories (2 moderate, 1 low, development tools only); `/mcp` endpoint and its package removed (Elias's choice); build, 67 site tests, 7 browser checks | publish with the site | 3 remain (development tools) | Lovable | restore `package.json`, `bun.lock` |
+| B5 | Dependencies | implemented; locally tested; the 3 remaining advisories accepted (not in any built file) | 96 → 3 advisories (2 moderate, 1 low, development tools only); `/mcp` endpoint and its package removed (Elias's choice); build, 67 site tests, 7 browser checks | publish with the site | 3 remain (development tools) | Lovable | restore `package.json`, `bun.lock` |
 | B6 | Handbook | done | `operations-handbook.md` | read and correct | — | Elias | — |
-| B7 | Emergency erasure during a backup outage | locally tested only | section 5 | decide whether the local qualification is accepted | never exercised on hosted | Elias | — |
+| B7 | Emergency erasure during a backup outage | isolated qualification accepted (decision 22 Dec) | section 5 | — | never exercised on hosted | Elias | — |
 | B8 | Single Admin account | accepted for now (decision) | 1 account | two authenticators; owner dashboard recovery | one person | Elias | — |
 | R1 | A03 through the form | not executed, accepted | server-side detection verified (T04) | — | — | — | — |
 | R2 | S04, S05, S06, R01 | locally tested only, accepted | Package 6 report | — | — | — | — |
 | R4 | Email delivery events | not verifiable with the restricted key, accepted | provider acceptance verified (T12) | Resend dashboard | — | Elias | — |
+| R6 | Timing-sensitive backup check E13 | known limitation, accepted; thresholds unchanged | section 5 | — | may report fewer snapshots under load | — | — |
+| R7 | Automatic publication by Netlify | **open: owner decision** | `final-execution-package.md` section 2 | lock auto publishing or accept it | every saved change may go live by itself | Elias | publish the previous deploy |
 | R5 | Cloud cost from invoices | not verified | — | first invoices | — | Elias | — |
 
 ## 2. Staff access paths reviewed for two-step enforcement
