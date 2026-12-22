@@ -69,6 +69,12 @@ archive. They run only after Elias says so.
 On any failure: `acceptance-emergency-stop.sql` first, then `acceptance-recover.sql`, `acceptance.ts cleanup`,
 `acceptance-teardown.sql`, `acceptance.ts finish`, then the report.
 
+Timing of the backup check (K01): the hosted CV backup runs every 23 hours; the last one ran at 04:23:33 UTC on
+22 Dec, so the next is due at the first scanner trigger after **03:23 UTC on 23 Dec (21:23 on 22 Dec, Mexico City)**.
+K01 needs a released fictional CV to exist when that backup runs. A run earlier in the day reports K01 NOT EXECUTED;
+the erasure checks (E01, E02, Z01) are not affected, and each erasure still writes its record to the backup store
+first. How long the run would have to hold a CV for K01 is NOT VERIFIED and is checked before the window opens.
+
 Expected to stay NOT EXECUTED on hosted in by-hand mode: S04 and S05 when the scanner reaches the document before the
 test can intervene (both covered locally), S06 and R01 (by design).
 
@@ -99,3 +105,16 @@ test can intervene (both covered locally), S06 and R01 (by design).
 
 ## 6. Local validation of the continuation
 
+Run on the local simulation (real database with Migrations A to F, real scanner worker with ClamAV, real browser on
+the form; sign-in, storage, Google identity, bot check, email and backup are stand-ins). Hosted behaviour is NOT
+verified by these runs.
+
+| Scenario | Result |
+| --- | --- |
+| `byhand:resume`: run contained before any application, state file deleted, `resume`, `acceptance-reopen.sql`, five submissions through the form, run, teardown, finish | PASSED: 34 passed, 0 failed, 4 not executed (S04, S05, S06, R01); reopen refused while the window is open and after the run; resume refused while the state file exists; final state closed, 0 files |
+| `byhand:noc`: the same without the state loss and without the fifth (antivirus test) document | PASSED: 31 passed, 0 failed, 6 not executed (A03, S03, S04, S05, S06, R01) |
+| Unchanged automated sequence (regression) | 31 passed, 0 failed, 3 not executed (S06, K01, R01); K01: the simulated daily backup ran before a CV was released (timing) |
+
+Not verified: the real bot check accepting Elias's browser on the acceptance page; a hand submission against the
+hosted functions; the temporary password renewal against the hosted sign-in service (the same call is used by the
+approved `cleanup` step, tested locally only).
