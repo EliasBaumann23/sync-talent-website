@@ -9,8 +9,8 @@ Operator steps, package and decisions of the final execution phase: `final-execu
 
 | # | Requirement | Status | Evidence | Operator action left | Risk or limitation | Owner | Rollback |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| B1 | Privacy Notice v1.0 public in en and es | implemented in the publication commit; locally tested; NOT YET PUBLISHED | legal approval of both texts confirmed (O 22 Dec 21:39 UTC); effective date 2026-12-22 in the code; wording unchanged (checksums en `1fbfdee4…f32f`, es `2e8dd0dd…18e4`); 67 site tests; page checked in both languages (17 sections, 8 subsections each) | publish the commit in Netlify by hand on 22 Dec (Mexico City); if published on a later day, the date is corrected first | checksums change if a word changes | Elias | publish the previous deploy |
-| B1a | Notice registered in the database | prepared | `scripts/careers/privacy-notice.ts` prints the statement | authorize after publication | form stays closed until registered | Elias, Lovable | none needed (append-only; a newer version supersedes) |
+| B1 | Privacy Notice v1.0 public in en and es | published and verified on the live site (22 Dec 2026, 21:53 UTC) | O: commit `0f22935` published by hand, lock on. Verified: both live texts at `https://sync-talent.io/careers/privacy` contain the approved wording exactly (whitespace-insensitive comparison of the whole text; checksums of the published source en `1fbfdee4…f32f`, es `2e8dd0dd…18e4`), version and date shown, 17 sections and 8 subsections each | — | — | Elias | publish `main@2008210` |
+| B1a | Notice registered in the database | done and verified (22 Dec 2026, 21:53 UTC, authorized by Elias) | 2 rows added with the statements printed by `scripts/careers/privacy-notice.ts`; effective 2026-12-22 06:00 UTC; with the service's own ordering and the database's own selector (same ordering) v1.0 is the version in force for en and es; the two `ACCEPTANCE-TEST-1` rows (effective 2000-01-01) remain in the append-only table and are no longer selected | — | — | — | append-only; a newer version supersedes |
 | B1b | Short-form notice in the form | DECLINED for this release (decision 22 Dec); not in the site | the form keeps its point-of-collection information: confidentiality sentence, direct link to the full notice, version and date, mandatory recruitment consent, separate optional unchecked Talent Pool consent, and the section 7 sentence that acceptance is not a client-transfer authorization | — | — | Elias | — |
 | B1c | Client-transfer authorization record | manual written-consent workflow accepted for the initial release (decision 22 Dec) | consent records allow only `recruitment` and `talent_pool` | follow handbook section 4 (email plus note) | evidence lives in email and notes, not in a dedicated record | Elias | — |
 | B1d | Rights-request register screen | manual workflow accepted for the initial release (decision 22 Dec) | table exists, no screen | handbook section 5 | deadlines tracked by hand | Elias | — |
@@ -88,11 +88,19 @@ Admin-only use, the "not complete" answer, the weekly `records` check, handbook 
 Three separate things: **technical readiness** (reached, subject to steps 1 to 3), **production activation** (not
 started, steps 4 to 6), **first-day verification** (step 7). Every step keeps its own authorization.
 
-Closed-state check, read 21:42 UTC: 1 account, 0 test identities, 2 authenticators, 1 active staff member, vacancies
-1 draft and 2 archived (none active, no fictional one open), applications off (`SELECT false`), enforcement on,
-0 stored files, erasure ledger 16, latest run of all six maintenance processes succeeded with 0 failed (19:22 to
-19:27 UTC), only `ACCEPTANCE-TEST-1` notices registered. Pending erasure records: 0 at the last operator `events`
-read; not readable from the database, re-read in step 4.
+Closed-state check, read 21:52 to 21:54 UTC: 1 account, 0 test identities, 2 authenticators, 1 active staff member,
+vacancies 1 draft and 2 archived (none active, 0 public positions), applications off (`SELECT false`), enforcement
+on, 0 stored files, 0 un-erased applications, candidates and documents, 0 open upload attempts, 0 open rights
+requests, erasure ledger 16, latest run of all six maintenance processes succeeded with 0 failed (19:22 to 19:27 UTC,
+Scheduler paused since), no failed run since the remediation. Email queue: 10 sent, 4 in the final state `dead`, all
+belonging to erased fictional applications (nothing waiting). Notices: v1.0 in force for en and es. Consent rules
+(code read): recruitment consent mandatory (the service records it only as given), Talent Pool consent a separate
+optional box that starts unchecked, the form carries the notice's sentence that consent is not a client-transfer
+authorization; consent records allow only `recruitment` and `talent_pool`. Pending erasure records and the backup
+set-up answer are not readable from the database: last operator reading 0 pending and `configured:true`; both are
+re-read in step 4. Recovery and non-resurrection: demonstrated, operator-run, on an isolated database with the
+actual R2 export (drill 21 of 21, R05 included) and on hosted in the targeted acceptance (restore answers reported
+by the operator); not an open blocker. Steps 1 to 3 below are DONE.
 
 | # | Who | Step | Expected | Rollback |
 | --- | --- | --- | --- | --- |

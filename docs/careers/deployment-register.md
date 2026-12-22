@@ -239,3 +239,14 @@ es `2e8dd0dd7a58e3eddbda0137428cde2cc125df77889f4ee88f4b997531de18e4`). 67 site 
 languages. Commit: "Careers: publish Privacy Notice ST-PRIVACY-CAREERS-v1.0 (en, es), effective 2026-12-22".
 Hosted: nothing changed. Not published, not registered; applications off; Scheduler not touched. Read-only state
 at 21:42 UTC: `launch-readiness.md` section 6.
+
+
+## Privacy Notice v1.0 published and registered (22 Dec 2026, 21:51 to 21:54 UTC)
+
+Reported by Elias (O): commit `0f22935` published by hand in Netlify; both language versions seen; lock on.
+Verified by Lovable: both live texts contain the approved wording exactly; version `ST-PRIVACY-CAREERS-v1.0` and date
+2026-12-22 shown. Registration (authorized by Elias): two rows added to `careers_privacy_notices`, effective
+2026-12-22 06:00 UTC, checksums en `1fbfdee4d62175bf28d9dc36a2994279cb31a04bac9d866dc6ea5802214bf32f`, es
+`2e8dd0dd7a58e3eddbda0137428cde2cc125df77889f4ee88f4b997531de18e4`; v1.0 is the version in force for both languages;
+the test notices remain, unselected. Nothing else changed on hosted: applications off, no vacancy active, Scheduler
+not touched, no function deployed, no setting changed. Closed-state check: `launch-readiness.md` section 6.
