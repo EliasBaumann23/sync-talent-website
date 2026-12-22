@@ -207,3 +207,12 @@ Prepared, not executed on hosted, authorization pending: `acceptance-reopen.sql`
 - Operator evidence (Elias): Netlify automatic publishing locked; published production commit `main@2008210`; TOTP enabled, maximum 10 factors per user; public sign-up, anonymous sign-in and manual linking disabled; email confirmation enabled; two authenticators registered (20:09:09 and 20:11:10 UTC), each tested in its own incognito session, both reached the Admin portal after a code; recovery through the second authenticator confirmed.
 - Read-only readiness check, about 20:16 UTC: `mfa-qualify.ts status` READY (active Admin, 2 confirmed authenticators); database shows 1 account, 2 verified TOTP factors with the same timestamps, 3 sessions all two-step, no active vacancy, `careers_role()` still without enforcement; live site answers 404 on `/mcp`.
 - Nothing deployed or changed on hosted. Next: staff backend deployment from `careers-final-execution-package.zip` (owner), then fingerprint and rehearsal of Migration G (owner), then enforcement only on explicit authorization.
+
+## Two-step enforcement installed and qualified (22 Dec 2026, about 20:57 to 21:05 UTC)
+
+- Operator evidence (Elias): archive and file checksums PASS; deployment PASS; source comparison 53 of 53 files of 4 functions, repeated with `-VerifyOnly`; three type-only modules not stored; rollback baseline of 13 files untouched. Hosted rehearsal `REHEARSAL_RESULT passed`; fingerprint before `69511c6603f54dee6a7ed132169b2772 (615 lines)`, with enforcement `0ffcdb612d4134de5897757d81f6adeb (615 lines)`; original value reconfirmed afterwards.
+- Authorization: Elias, 20:35 UTC, Migration G exactly as reviewed and rehearsed, post-check and hosted qualification.
+- G3: `proposed-applications-migration-g.sql` applied unchanged: `two-step sign-in enforced`, owner `sync_careers_role_reader`, definer, signed-in may call, anonymous may not.
+- G4: post-check: enforced true, no temporary membership, 1 active staff, 0 without authenticator. Fingerprint `0ffcdb612d4134de5897757d81f6adeb (615 lines)`: equals the rehearsal.
+- G6: `prepare` P01; `mfa-qualify-open.sql` unchanged; `run` Q01 to Q09 PASS (9 passed, 0 failed); `mfa-qualify-close.sql` unchanged; `finish` F01. Afterwards: 1 account, no test identity, 2 authenticators, staff register `admin:true`, applications off, 0 active vacancies. Local state file with the temporary password deleted.
+- Open: G5 (owner signs out and in with a code, opens Positions and Applications): NOT VERIFIED until reported.
