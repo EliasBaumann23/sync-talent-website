@@ -162,3 +162,12 @@ Prepared, not executed on hosted, authorization pending: `acceptance-reopen.sql`
 - Built and tested locally only: emergency notice outside database and store (`notice.ts`), automatic completion of erasure records on every maintenance trigger, mandatory notice statement in the recovery tool, `emailSetup`, operator tasks `erasure_records` and `email_events`, Admin notes in the Applications module.
 - Hosted, observed read-only 18:21: applications off, 1 account, 0 un-erased applications, 0 stored files, 10 ledger entries without records in the store, last run `cv_backup` 17:38:09.
 - Report and execution sequence: `docs/careers/package-6-remediation.md`. Package: `careers-package-6-remediation-final.zip` (SHA-256 `3d52a2b5edb2d9b2e53dcf3edcfd4f9d14151f6a5ed0690fd494609c6249518b`, 122 files). The earlier `careers-package-6-remediation.zip` is superseded.
+
+## Package 6 (22 Dec 2026, UTC): remediation deployed and recovery drill passed (reported by Elias, 19:06)
+
+- Package `careers-package-6-remediation-final.zip` (SHA-256 `3d52a2b5…518b`, equal to the saved file); deployment exit 0; source comparison 53 files of 4 functions; three type-only modules absent as expected.
+- Backup `configured:true`, export 112 rows; two consecutive `backup_verify` runs with `failed:0`; erasure records `ok:true`, store available, ledger 10, pending 0.
+- Both team notification emails received; team mailbox searched, no emergency erasure notice.
+- Recovery drill against R2 (Cloud Shell, Bun 1.5.0): 21 of 21; export `db/2026-12-22`; 104 rows in 16 tables loaded; 8 erasure records carried forward, restored ledger 10 entries; four erased applications remain anonymized; temporary database and decrypted files destroyed.
+- 8 records for 10 ledger entries (observed in the hosted ledger): 5 `anonymized` rows name 4 applications, 5 `full` rows name 4 people; one record per erased application or person.
+- Not executed: targeted hosted acceptance (window closed, authorization pending). No production launch; production Scheduler paused.
