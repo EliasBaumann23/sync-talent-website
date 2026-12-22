@@ -399,7 +399,10 @@ if (phase === 'baseline') {
     return LOCAL ? 'mail provider is a stand-in locally; real delivery NOT verified' : 'accepted by the provider; arrival in a mailbox is checked by Elias';
   });
   await check('K01', 'backup: an encrypted copy of a released CV exists and the copy of an erased CV is gone', async () => {
-    const e0 = await doc(app('e').doc), a0 = await rest(`careers_application_documents?select=backed_up_at,backup_removed_at&id=eq.${app('a').doc}`);
+    // ACCEPTANCE_BACKUP_WAIT_MIN: time given to an operator-started backup run (careers-housekeeping, task cv_backup) to copy the released CV.
+    let e0 = await doc(app('e').doc);
+    for (const end = Date.now() + Number(env['ACCEPTANCE_BACKUP_WAIT_MIN'] ?? 0) * 60_000; !e0.backed_up_at && Date.now() < end; e0 = await doc(app('e').doc)) await sleep(10_000);
+    const a0 = await rest(`careers_application_documents?select=backed_up_at,backup_removed_at&id=eq.${app('a').doc}`);
     if (!e0.backed_up_at) { const run = (await rest(`careers_job_runs?select=status&job=eq.cv_backup&order=started_at.desc&limit=1`))[0]; throw new Skip(run ? 'no copy yet: the daily backup of this window ran before a CV was released, or the backup store is not configured. Check again after the next daily run' : 'no backup run happened during the test window (it is due once a day)'); }
     if (a0[0].backed_up_at) need(a0[0].backup_removed_at, 'the copy of the erased CV is not recorded as removed');
     return LOCAL ? 'backup store is a stand-in locally; restore drill: backend suite E07/E12' : 'restore drill is a separate owner step (needs the housekeeping secret)';

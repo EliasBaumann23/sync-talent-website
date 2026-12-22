@@ -118,3 +118,35 @@ verified by these runs.
 Not verified: the real bot check accepting Elias's browser on the acceptance page; a hand submission against the
 hosted functions; the temporary password renewal against the hosted sign-in service (the same call is used by the
 approved `cleanup` step, tested locally only).
+
+## 7. Resumption on 22 Dec 2026, 16:33 to 16:40 UTC (before the window is reopened)
+
+Elias authorized the controlled reopening (`acceptance-reopen.sql`, `acceptance.ts resume`), to be executed only after
+he confirms that the pump runs.
+
+| Item | Result | Status |
+| --- | --- | --- |
+| Hosted state | applications off; `acceptance-test-run-1` closed; staff `admin:true, admin:false, editor:false`; 4 accounts (3 temporary); 0 applications, candidates, documents, upload attempts, erasures, stored files; buckets private; no failed maintenance run since 04:00 UTC | O |
+| `restore_fixtures.sh` | 5 files, checksums equal the handed-out documents | O |
+| `acceptance.ts resume` | P02 passed: baseline and earlier results restored, the three temporary identities got new passwords (they hold no permission) | O (hosted) |
+| `acceptance.ts contained` | X01, X02, X03 passed | O (hosted) |
+| Function fingerprint | not re-run today; no migration since the last comparison | NV |
+
+### One-time CV backup during the run (K01)
+
+An existing mechanism is used; nothing is changed, bypassed or re-dated. The deployed operator endpoint
+`careers-housekeeping` ("manual runs, acceptance tests and recovery") runs one named maintenance process when the
+request carries `CAREERS_CRON_SECRET`: task `cv_backup` executes the same `backupDue` under the same lock and run
+register as the daily run. Only Elias holds the secret, so the request is sent from Cloud Shell (hidden input, kept
+in memory-backed storage, removed when the loop ends). It is repeated every 4 minutes for 2 hours, so that one run
+falls after a fictional CV is released and a last one after all erasures; the export of the day is stored under one
+name per day and is overwritten, so the last one holds the post-erasure state.
+
+- Effect on the schedule: none on the rule (23 hours after the last success). The next daily run therefore falls
+  about 23 hours after the last manual run instead of at 03:23 UTC on 23 Dec.
+- Run side: `ACCEPTANCE_BACKUP_WAIT_MIN` (new, default 0) lets K01 wait a bounded time for the copy. Not exercised on
+  the local simulation (three added lines; type-checked only).
+- If the secret is not at hand: K01 stays NOT EXECUTED today. `CAREERS_CRON_SECRET` is used by this endpoint only, so
+  Elias may replace it with a new random value of 32+ characters in the Supabase secrets (no deployment) and use that.
+- Not verified before the run: the endpoint accepting the secret (requirement T3). The Cloud Shell command checks it
+  first, on the closed and empty project, and prints ACCEPTED or REFUSED.
