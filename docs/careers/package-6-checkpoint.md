@@ -48,7 +48,7 @@ Erasure on hosted: NE.**
 | `ACCEPTANCE_BY_HAND=1 bun acceptance.ts run` | the run takes over each hand-submitted application by the checksum of its file | see section 6 |
 | `bun acceptance.ts resume` | only if the sandbox work folder was lost overnight: restores baseline and earlier results from the checkpoint, gives the three temporary identities new passwords; refuses unless contained and without applications | see section 6 |
 | `restore_fixtures.sh` | rebuilds the fixture folder from the two archives below (the generator does not reproduce the same bytes) | run, checksums equal |
-| Five fictional documents | `acceptance-fictional-cvs-1-to-4.zip` (SHA-256 `c75fbbb5…03fd`), `acceptance-fictional-cv-5-antivirus-test.zip` (SHA-256 `ae743b96…b9ff`) in Files, collection Careers | checksums equal the fixtures |
+| Five fictional documents | `acceptance-fictional-cvs-1-to-4.zip` (SHA-256 `c75fbbb5…03fd`), `acceptance-fictional-cv-5-antivirus-test.zip` (SHA-256 `ae743b96…b9ff`) in Files, collection "Candidate applications review" | checksums equal the fixtures |
 
 ## 4. Continuation: exact steps
 
