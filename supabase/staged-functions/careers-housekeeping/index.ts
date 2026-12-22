@@ -16,7 +16,8 @@ Deno.serve(async (req) => {
     if (task === 'due') return json(200, { ok: true, tasks: await runDue(d) });
     if (task === 'backup_restore') return json(200, { ok: true, outcome: await restoreDocument(d, String(body['document_id'] ?? '')) });
     const run = runTask(d, task);
-    if (run) return json(200, { ok: true, ...(await run) });
+    // "ok" and the status follow the outcome: a failed process answers 500, so that no operator script can read it as done.
+    if (run) { const r = await run; return json(r.outcome === 'failed' ? 500 : 200, { ...r, ok: r.outcome !== 'failed' }); }
   } catch { d.log('housekeeping_endpoint_error', { task: task.slice(0, 20) }); return json(500, { ok: false }); }
   return json(400, { ok: false });
 });

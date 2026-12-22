@@ -75,7 +75,10 @@ async function erase(b: Record<string, unknown>, d: StaffDeps, staff: Staff): Pr
   if (staff.role !== 'admin') return { status: 403, body: { ok: false, code: 'forbidden' } };
   const id = b['application_id'], reason = b['reason'];
   if (typeof id !== 'string' || !UUID.test(id) || typeof reason !== 'string' || !REASONS.includes(reason)) return { status: 400, body: { ok: false, code: 'invalid' } };
-  const r = await eraseApplication(d, id, reason as EraseReason, staff.id);
+  // "backup_outage": "acknowledged" is the Admin's decision to erase although the backup store cannot take the durable
+  // record right now (erasure.ts). It changes nothing while the store answers.
+  if (b['backup_outage'] !== undefined && b['backup_outage'] !== 'acknowledged') return { status: 400, body: { ok: false, code: 'invalid' } };
+  const r = await eraseApplication(d, id, reason as EraseReason, staff.id, { withoutBackupRecord: b['backup_outage'] === 'acknowledged' });
   if (!r.ok) return { status: r.code === 'unknown' ? 404 : r.code === 'ledger_unavailable' ? 503 : 409, body: { ok: false, code: r.code === 'unknown' ? 'unavailable' : r.code } };
   return { status: 200, body: { ...r } };
 }

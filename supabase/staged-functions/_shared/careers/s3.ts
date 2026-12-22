@@ -26,7 +26,14 @@ export async function signV4(i: SignInput): Promise<Record<string, string>> {
 }
 
 export interface R2Config { endpoint: string; bucket: string; accessKeyId: string; secretAccessKey: string }
-export const r2Configured = (c: R2Config) => /^https:\/\/[a-z0-9.-]+$/.test(c.endpoint) && /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(c.bucket) && c.accessKeyId.length >= 16 && c.secretAccessKey.length >= 32;
+/** The names (never the values) of the settings that are missing or malformed. Empty: usable. */
+export const r2Problems = (c: R2Config): string[] => [
+  ...(/^https:\/\/[a-z0-9.-]+$/.test(c.endpoint) ? [] : ['CAREERS_R2_ENDPOINT']),
+  ...(/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(c.bucket) ? [] : ['CAREERS_R2_BUCKET']),
+  ...(/^[\x21-\x7e]{16,128}$/.test(c.accessKeyId) ? [] : ['CAREERS_R2_ACCESS_KEY_ID']),
+  ...(/^[\x21-\x7e]{32,256}$/.test(c.secretAccessKey) ? [] : ['CAREERS_R2_SECRET_ACCESS_KEY']),
+];
+export const r2Configured = (c: R2Config) => r2Problems(c).length === 0;
 export function r2Store(c: R2Config, fetchFn: typeof fetch = fetch, timeoutMs = 20_000, now: () => Date = () => new Date()): BackupStore {
   const host = new URL(c.endpoint).host;
   const call = async (method: string, key: string | null, body: Uint8Array | null, query?: Record<string, string>): Promise<Response> => {

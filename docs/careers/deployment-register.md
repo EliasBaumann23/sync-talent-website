@@ -149,3 +149,9 @@ Prepared, not executed on hosted, authorization pending: `acceptance-reopen.sql`
 - Result: 29 passed, 1 failed (M01), 8 not executed. Report and findings: `docs/careers/package-6-hosted-acceptance-report.md`.
 - Final state (observed): applications off, fictional vacancy archived, 1 account, 0 un-erased applications, 0 stored files.
 - Open: backup store probably not configured on hosted (not verified; the 04:23 UTC "gate passed" statement is withdrawn); M01; A03/S03 not executed. No production launch authorized; production Scheduler paused (as reported by Elias, not verified from here).
+
+## Package 6 (22 Dec 2026, UTC): backup configuration corrected by Elias; remediation package prepared, nothing deployed
+
+- 17:38:09 `cv_backup` succeeded in 2.34 s after Elias re-entered `CAREERS_R2_ENDPOINT` and `CAREERS_R2_BUCKET`; operator answer `exported:112, configured:true` (reported by Elias); the exported tables hold 112 rows (observed).
+- Earlier "succeeded" backup runs of 22 Dec (04:23 and 16:55 to 17:31) ran without a store (`configured:false`, reported by Elias). The 10 erasure-ledger entries of run 2 have no record in the store yet.
+- Prepared, not deployed: fail-closed backup correction, targeted acceptance, isolated recovery drill, operator commands. See `docs/careers/package-6-remediation.md`.

@@ -11,7 +11,7 @@ import { backupCopies, erasureRecords, type BackupStore } from '../../../supabas
 import { defaultLimits, defaults, type Config } from '../../../supabase/staged-functions/_shared/careers/config.ts';
 import type { Message } from '../../../supabase/staged-functions/_shared/careers/email.ts';
 import { googleVerifier } from '../../../supabase/staged-functions/_shared/careers/google-identity.ts';
-import { runDue, type MaintenanceDeps } from '../../../supabase/staged-functions/_shared/careers/maintenance.ts';
+import { restoreDocument, runDue, runTask, type MaintenanceDeps } from '../../../supabase/staged-functions/_shared/careers/maintenance.ts';
 import { restDb, type FileStore } from '../../../supabase/staged-functions/_shared/careers/ports.ts';
 import { handleScanner, IDENTITY_HEADER } from '../../../supabase/staged-functions/_shared/careers/pull.ts';
 import { readBoundedJson } from '../../../supabase/staged-functions/_shared/careers/scanner.ts';
@@ -68,7 +68,7 @@ for (const k of Object.keys(cfg.limits) as Array<keyof typeof cfg.limits>) cfg.l
 const applyDeps: Deps = { db, store: files, cfg, log, randomToken: () => randomBytes(32).toString('hex'), today: () => new Date().toISOString().slice(0, 10),
   verifyBot: async (token) => (typeof token === 'string' && token.length >= 4 ? { ok: true } : { ok: false, reason: 'failed' as const }),   // STAND-IN for Turnstile
   verifyAdminSession: async (s) => (await staffOf(s))?.role === 'admin' };
-const BACKUP_KEY = randomBytes(32).toString('base64');
+const BACKUP_KEY = randomBytes(32).toString('base64'), LOCAL_CRON_SECRET = 'local-cron-secret-0123456789abcdef0123456789';
 const erase = { db, store: files, quarantineBucket: Q, releasedBucket: R, copies: backupCopies(vault), records: erasureRecords(vault, BACKUP_KEY), log, nowMs: () => Date.now() };
 const staffDeps: StaffDeps = { ...erase, maxBytes: defaults.maxBytes, randomToken: () => randomBytes(32).toString('hex'), verifyStaff: staffOf,
   asStaff: async <T,>(s: string, fn: string, args: Record<string, unknown>) => { const r = await fetch(`${REST}/rpc/${fn}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${s}` }, body: JSON.stringify(args) }); if (!r.ok) throw new Error('rpc'); return (await r.json()) as T; } };
@@ -151,6 +151,14 @@ const handler = async (req: Request): Promise<Response> => {
     if (p === '/storage/v1/bucket' && req.method === 'GET') return isService(req) ? json(200, [Q, R].map((id) => ({ id, name: id, public: false, file_size_limit: defaults.maxBytes, allowed_mime_types: ['application/pdf'] }))) : json(400, {});
     const listing = /^\/storage\/v1\/object\/list\/([a-z-]+)$/.exec(p);
     if (listing && req.method === 'POST') { if (!isService(req)) return json(400, { error: 'unauthorized' }); const b = (await req.json()) as { prefix?: string }; return json(200, (await files.list(listing[1]!, b.prefix ?? '')).map((name) => ({ name }))); }
+    // Direct object access with the backend key (upload, read, delete), as the hosted storage API offers it.
+    const direct = /^\/storage\/v1\/object\/(careers-cv-quarantine|careers-cv)\/(.+)$/.exec(p);
+    if (direct && isService(req)) {
+      const key = `${direct[1]}/${decodeURIComponent(direct[2]!)}`;
+      if (req.method === 'POST') { if (files.objects.has(key)) return json(409, { error: 'exists' }); files.objects.set(key, new Uint8Array(await req.arrayBuffer())); return json(200, { Key: key }); }
+      if (req.method === 'GET') { const b = files.objects.get(key); return b ? new Response(b as BodyInit, { headers: { 'Content-Type': 'application/pdf' } }) : json(404, { error: 'not found' }); }
+      if (req.method === 'DELETE') { files.objects.delete(key); return json(200, {}); }
+    }
     if (p.startsWith('/storage/v1/')) return json(400, { error: 'unauthorized' });
     // ---- functions: the staged logic itself
     if (p === '/functions/v1/careers-apply') {
@@ -164,7 +172,14 @@ const handler = async (req: Request): Promise<Response> => {
       return json(r.status, r.body);
     }
     if (p === '/functions/v1/careers-scanner') { const r = await handleScanner({ method: req.method, identity: req.headers.get(IDENTITY_HEADER), body: () => readBoundedJson(req) }, scannerDeps(started)); return json(r.status, r.body); }
-    if (p === '/functions/v1/careers-housekeeping') return json(404, { ok: false });
+    if (p === '/functions/v1/careers-housekeeping') {   // the operator endpoint, same rules as careers-housekeeping/index.ts; the secret is a local constant
+      if (req.method !== 'POST' || req.headers.get('x-careers-cron') !== LOCAL_CRON_SECRET) return json(404, { ok: false });
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>, task = String(body['task'] ?? ''), d = maintenance(started);
+      if (task === 'due') return json(200, { ok: true, tasks: await runDue(d) });
+      if (task === 'backup_restore') return json(200, { ok: true, outcome: await restoreDocument(d, String(body['document_id'] ?? '')) });
+      const run = runTask(d, task); if (!run) return json(400, { ok: false });
+      const r = await run; return json(r.outcome === 'failed' ? 500 : 200, { ...r, ok: r.outcome !== 'failed' });
+    }
     return json(404, { error: 'not found' });
   } catch (e) { return json(500, { error: e instanceof Error ? e.message.slice(0, 200) : 'error' }); }
 };

@@ -65,6 +65,23 @@ if [ "${SC%%:*}" = byhand ]; then
   OUT=$($P -f acceptance-reopen.sql 2>&1); ok "reopen refused after the run (applications exist, vacancy archived)" 'echo "$OUT" | grep -q "ERROR"'
   ok "final state: $(state)" 'state | grep -q "switch=false open=0 tempstaff=0 fictional_live=0"'
   echo "SCENARIO $SC: $([ $RC = 0 ] && echo PASSED || echo FAILED)"
+elif [ "$SC" = targeted ]; then
+  ok() { if eval "$2"; then echo "OK    $1"; else echo "WRONG $1"; RC=1; fi; }
+  # ---- targeted continuation (backup, file recovery, erasure records, antivirus, maintenance, email) after a finished run 1:
+  # run 1 is reproduced without applications (identities, fictional notice, vacancy, teardown), then the targeted procedure.
+  bun acceptance.ts baseline >/dev/null || RC=1; bun acceptance.ts prepare >/dev/null || RC=1; sync_emails; $P -f acceptance-setup.sql >/dev/null || RC=1
+  bun acceptance.ts contain >/dev/null 2>&1; $P -f acceptance-teardown.sql >/dev/null || RC=1; bun acceptance.ts finish >/dev/null || RC=1
+  ok "state after run 1: $(state)" 'state | grep -q "switch=false open=0 tempstaff=0 fictional_live=0"'
+  export ACCEPTANCE_FIXTURES="$WORK/fixtures" ACCEPTANCE_DIR="$WORK/targeted" ACCEPTANCE_LOCAL_CRON_SECRET='local-cron-secret-0123456789abcdef0123456789'
+  bun acceptance-targeted.ts baseline || RC=1
+  OUT=$($P -f acceptance-targeted-open.sql 2>&1); ok "window opening refused before the temporary Admin exists" 'echo "$OUT" | grep -q "ERROR"'
+  bun acceptance-targeted.ts prepare || RC=1; sync_emails; echo "--- acceptance-targeted-open.sql"; $P -f acceptance-targeted-open.sql || RC=1
+  OUT=$($P -f acceptance-targeted-open.sql 2>&1); ok "a second window opening is refused" 'echo "$OUT" | grep -q "ERROR"'
+  bun acceptance-targeted.ts run || RC=1
+  echo "--- acceptance-teardown.sql"; $P -f acceptance-teardown.sql || RC=1
+  bun acceptance-targeted.ts finish || RC=1
+  ok "final state: $(state)" 'state | grep -q "switch=false open=0 tempstaff=0 fictional_live=0"'
+  echo "SCENARIO $SC: $([ $RC = 0 ] && echo PASSED || echo FAILED)"
 elif [ -z "$SC" ]; then
   bun acceptance.ts prepare || RC=1
   sync_emails; echo "--- acceptance-setup.sql"; $P -f acceptance-setup.sql || RC=1

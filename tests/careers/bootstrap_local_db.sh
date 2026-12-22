@@ -5,11 +5,15 @@
 # Hosted-like on purpose: migrations run as a NON-superuser "postgres" (as on hosted Supabase), and schema public carries
 # the hosted default privileges that hand anon/authenticated/service_role full rights on every new table and function.
 set -euo pipefail
-B=$(dirname "$(readlink -f "$(command -v initdb)")"); D=${CAREERS_DB_DIR:-/tmp/careers-sql}; PORT=${CAREERS_DB_PORT:-5499}; REPO="$(cd "$(dirname "$0")/../.." && pwd)"
-runuser -u nobody -- $B/pg_ctl -D $D/data -m immediate stop >/dev/null 2>&1 || true
-rm -rf $D; mkdir -p $D; chown nobody $D
-runuser -u nobody -- $B/initdb -D $D/data -U supabase_admin -A trust >/dev/null
-runuser -u nobody -- $B/pg_ctl -D $D/data -o "-p $PORT -k $D -c listen_addresses=''" -l $D/log -w start >/dev/null
+# The server programs: on the PATH, or where Debian/Ubuntu packages put them (Cloud Shell). PostgreSQL refuses to run
+# as root, so root hands the cluster to "nobody"; any other user runs it directly.
+I=$(command -v initdb || ls /usr/lib/postgresql/*/bin/initdb 2>/dev/null | sort -V | tail -1 || true); [ -n "$I" ] || { echo "PostgreSQL server programs (initdb) not found" >&2; exit 2; }
+B=$(dirname "$(readlink -f "$I")"); D=${CAREERS_DB_DIR:-/tmp/careers-sql}; PORT=${CAREERS_DB_PORT:-5499}; REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+AS=(); [ "$(id -u)" != 0 ] || AS=(runuser -u nobody --)
+"${AS[@]}" $B/pg_ctl -D $D/data -m immediate stop >/dev/null 2>&1 || true
+rm -rf $D; mkdir -p $D; [ "$(id -u)" != 0 ] || chown nobody $D
+"${AS[@]}" $B/initdb -D $D/data -U supabase_admin -A trust >/dev/null
+"${AS[@]}" $B/pg_ctl -D $D/data -o "-p $PORT -k $D -c listen_addresses=''" -l $D/log -w start >/dev/null
 P="psql -h $D -p $PORT -U postgres -v ON_ERROR_STOP=1 -q"
 psql -h $D -p $PORT -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -q <<'SQL'
 CREATE ROLE postgres LOGIN NOSUPERUSER CREATEROLE CREATEDB BYPASSRLS;

@@ -7,9 +7,9 @@ HERE="$(cd "$(dirname "$0")" && pwd)"; REPO="$HERE/../../.."; D=/tmp/careers-sql
 # Migration C is installed (in supabase/migrations) since 18 Dec 2026. Migration D is a proposal: it is applied from
 # docs/careers until it is installed too.
 # Migrations D and E are applied from their proposal files until they are part of the installed migrations.
-EXTRA=(); grep -lq 'Migration D' "$REPO"/supabase/migrations/*.sql || EXTRA+=("$REPO/docs/careers/proposed-applications-migration-d.sql")
-grep -lq 'careers_guard_acceptance_job' "$REPO"/supabase/migrations/*.sql || EXTRA+=("$REPO/docs/careers/proposed-applications-migration-e.sql")
-grep -lq 'careers_export_snapshot' "$REPO"/supabase/migrations/*.sql || EXTRA+=("$REPO/docs/careers/proposed-applications-migration-f.sql")
+EXTRA=(); EXTRA+=("$REPO/docs/careers/proposed-applications-migration-d.sql")
+EXTRA+=("$REPO/docs/careers/proposed-applications-migration-e.sql")
+EXTRA+=("$REPO/docs/careers/proposed-applications-migration-f.sql")
 bash "$HERE/../bootstrap_local_db.sh" "${EXTRA[@]}" >/dev/null 2>&1
 psql -h $D -p 5499 -U postgres -q -f "$HERE/seed.sql" >/dev/null
 pkill -f 'postgrest /tmp/careers-sql' 2>/dev/null || true

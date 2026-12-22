@@ -18,8 +18,11 @@ export const ERASE_PROBLEMS: Record<string, string> = {
   files_remaining: 'The stored CV could not be confirmed as deleted, so nothing was anonymized. Please try again.',
   backup_pending: 'The backup copy of the CV could not be removed yet, so nothing was anonymized. Please try again later.',
   refused: 'The database refused the erasure. Nothing was anonymized.',
+  ledger_unavailable: 'The backup store could not record this erasure, so nothing was changed. Please try again in a few minutes.',
   unavailable: 'This application is not available.',
 };
+/** An erasure that was refused; `code` is the backend's reason (ERASE_PROBLEMS). */
+export class EraseError extends Error { constructor(readonly code: string) { super(ERASE_PROBLEMS[code] ?? 'The erasure could not be completed. Please try again.'); } }
 export interface ApplicationRow {
   id: string; reference: string; status: string; source: string; submitted_at: string; anonymized: boolean;
   first_name: string | null; last_name: string | null; location: string | null;
@@ -49,7 +52,8 @@ export interface RecruiterApi {
   /** Authorizes one download of a released CV for the signed-in staff member and returns the file. Both steps are recorded. */
   downloadCv(documentId: string): Promise<{ file: Blob; filename: string }>;
   /** Admin only. Deletes the stored CV everywhere, then anonymizes the application. Cannot be undone. */
-  erase(applicationId: string, reason: EraseReason): Promise<void>;
+  /** duringBackupOutage: the Admin's decision to erase although the backup store cannot record it right now; it has no effect while the store answers. */
+  erase(applicationId: string, reason: EraseReason, duringBackupOutage?: boolean): Promise<void>;
   /** Admin only. Records that the candidate withdrew the consent to be kept for future opportunities. */
   withdrawFutureConsent(applicationId: string): Promise<void>;
 }
@@ -193,11 +197,11 @@ export function supabaseRecruiterApi(client: SupabaseClient<Database>): Recruite
       const name = /filename="([A-Za-z0-9._-]{1,80})"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? 'CV.pdf';
       return { file: await res.blob(), filename: name };
     },
-    async erase(applicationId, reason) {
+    async erase(applicationId, reason, duringBackupOutage) {
       let res: Response;
-      try { res = await staff({ action: 'erase', application_id: applicationId, reason }, 120_000); } catch (e) { throw e instanceof Error && e.message.startsWith('Your session') ? e : new Error('The erasure could not be completed. Please try again.'); }
+      try { res = await staff({ action: 'erase', application_id: applicationId, reason, ...(duringBackupOutage ? { backup_outage: 'acknowledged' } : {}) }, 120_000); } catch (e) { throw e instanceof Error && e.message.startsWith('Your session') ? e : new Error('The erasure could not be completed. Please try again.'); }
       const body = (await res.json().catch(() => null)) as { ok?: boolean; code?: string } | null;
-      if (!res.ok || !body?.ok) throw new Error(ERASE_PROBLEMS[body?.code ?? ''] ?? 'The erasure could not be completed. Please try again.');
+      if (!res.ok || !body?.ok) throw new EraseError(body?.code ?? '');
     },
     // Written with the Admin's own session: the database accepts only a withdrawal, recorded by staff, from an Admin,
     // stamps who recorded it and adds the history entry. The retention date is recalculated by the daily retention run.

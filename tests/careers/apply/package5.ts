@@ -3,7 +3,7 @@
 // FICTIONAL data only. Run by run.sh after integration.ts, against the same local database.
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { handleApply, type Deps } from '../../../supabase/staged-functions/_shared/careers/apply.ts';
-import { backupCopies, backupDue, copyKey, erasureRecords, exportName, exportProblems, EXPORT_TABLES, LedgerIncomplete, ledgerProblems, openExport, readExport, recordKey, recoveryLedger, recoveryProblems, restoreDocument, scrubExport, seal, unseal, verifyBackups, type BackupStore, type DbExport, type LedgerEntry } from '../../../supabase/staged-functions/_shared/careers/backup.ts';
+import { backupCopies, backupDue, backupKeyBytes, backupSetup, copyKey, erasureRecords, exportName, exportProblems, EXPORT_TABLES, LedgerIncomplete, ledgerProblems, openExport, readExport, recordKey, recoveryLedger, recoveryProblems, restoreDocument, scrubExport, seal, unseal, verifyBackups, type BackupStore, type DbExport, type LedgerEntry } from '../../../supabase/staged-functions/_shared/careers/backup.ts';
 import { defaultLimits, defaults, type Config } from '../../../supabase/staged-functions/_shared/careers/config.ts';
 import { renderEmail, retryDelayMs, sendDueEmails, type EmailConfig, type Message, type SendResult } from '../../../supabase/staged-functions/_shared/careers/email.ts';
 import { eraseApplication, type ErasureRecord } from '../../../supabase/staged-functions/_shared/careers/erasure.ts';
@@ -261,7 +261,8 @@ await check('E06 storage reconciliation: unaccounted objects are removed, upload
 
 await check('E07 backup: encrypted copy per released CV, verified; erasure removes it; a restore never brings back an erased document; damage is detected and repaired', async () => {
   park(); vault.objects.clear(); await backfill(); const a = await apply('fictional-p5', { text: 'BACKUP-MARKER-TEXT' }), q = await apply('fictional-p5'); await release(a);
-  eq((await backupDue(maint({ backup: null })))['configured'], false, 'not configured: nothing happens');
+  const off = await backupDue(maint({ backup: null })); eq([off['configured'], off.outcome, off.failed, off['error_code']], [false, 'failed', 1, 'backup_not_configured'], 'not configured: a failed run, never a success (E17)');
+  sql(`delete from public.careers_job_runs where job='cv_backup'`, 'service_role');
   const r = await backupDue(maint()); eq([r.processed, r.failed], [1, 0], 'run');
   const copy = vault.objects.get(copyKey(a.doc))!;
   eq([Buffer.from(copy).includes('BACKUP-MARKER-TEXT'), Buffer.from(copy).includes('%PDF'), copy.length > a.bytes.length, vault.objects.has(copyKey(q.doc))], [false, false, true, false], 'the copy is encrypted; a quarantined CV is never copied');
@@ -568,6 +569,72 @@ await check('E16 recovery drill: total loss of the database and the stored CVs; 
   eq([q2(`select string_agg(user_id||':'||role||':'||active, ',' order by user_id) from public.careers_admin_users`), q2(`select count(*)||' '||md5(string_agg(slug||payload::text, '|' order by slug)) from public.careers_public_positions`)], [source.staff, source.pub], 'staff and public list as before the loss');
   eq(psql2(['-f', `${dir}/enable.sql`]).code !== 0, true, 'enabling twice is refused');
   Bun.spawnSync(['pkill', '-f', 'postgrest /tmp/careers-restore']); await Bun.$`rm -rf ${dir}`.quiet();
+});
+
+await check('E17 backup fails closed: settings normalized and checked strictly; the key is exactly 32 bytes; a missing or invalid set-up is a FAILED run with its reason; succeeded, skipped and failed are distinct; erasure is refused without its durable record, retryable, and possible during an outage only with the Admin\'s acknowledgement, then reconciled', async () => {
+  park(); vault.down = false; vault.fail = () => false;
+  // ---- settings
+  const good = { endpoint: 'https://0123abcd.r2.cloudflarestorage.com', bucket: 'fictional-backup', accessKeyId: 'a'.repeat(32), secretAccessKey: 'b'.repeat(64), key: BACKUP_KEY };
+  const state = (over: Partial<typeof good> = {}) => { const r = backupSetup({ ...good, ...over }); return r.problem ? `${r.problem.code}:${r.problem.invalid.join(',')}` : 'ready'; };
+  const padded = backupSetup({ endpoint: ` ${good.endpoint}/ \n`, bucket: `${good.bucket}\n`, accessKeyId: `\t${good.accessKeyId} `, secretAccessKey: `${good.secretAccessKey}\r\n`, key: ` ${BACKUP_KEY}\n` });
+  eq([state(), padded.problem, padded.r2, padded.key], ['ready', null, { endpoint: good.endpoint, bucket: good.bucket, accessKeyId: good.accessKeyId, secretAccessKey: good.secretAccessKey }, BACKUP_KEY], 'surrounding white space, line breaks and the trailing slash are removed');
+  eq(state({ endpoint: '', bucket: '', accessKeyId: '', secretAccessKey: '', key: '' }), 'backup_not_configured:', 'nothing set');
+  eq([state({ endpoint: `${good.endpoint}/fictional-backup` }), state({ endpoint: 'https://0123ABCD.r2.cloudflarestorage.com' }), state({ endpoint: 'http://0123abcd.r2.cloudflarestorage.com' }), state({ endpoint: 'https://0123abcd.r2 .cloudflarestorage.com' })],
+    Array(4).fill('backup_config_invalid:CAREERS_R2_ENDPOINT'), 'address with a bucket, capitals, without TLS, with a space inside');
+  eq([state({ bucket: 'Fictional-Backup' }), state({ bucket: 'fictional_backup' }), state({ bucket: '' })], Array(3).fill('backup_config_invalid:CAREERS_R2_BUCKET'), 'bucket');
+  eq([state({ accessKeyId: 'a'.repeat(15) }), state({ accessKeyId: `${'a'.repeat(16)} ${'a'.repeat(15)}` }), state({ secretAccessKey: '' }), state({ secretAccessKey: `${'b'.repeat(32)}\n${'b'.repeat(32)}` })],
+    ['backup_config_invalid:CAREERS_R2_ACCESS_KEY_ID', 'backup_config_invalid:CAREERS_R2_ACCESS_KEY_ID', 'backup_config_invalid:CAREERS_R2_SECRET_ACCESS_KEY', 'backup_config_invalid:CAREERS_R2_SECRET_ACCESS_KEY'], 'keys');
+  eq(state({ endpoint: 'x', key: 'y' }), 'backup_config_invalid:CAREERS_R2_ENDPOINT,CAREERS_BACKUP_KEY', 'every invalid setting is named, by name only');
+  const b32 = randomBytes(32);
+  eq([backupKeyBytes(b32.toString('base64'))?.length, backupKeyBytes(b32.toString('base64').replace('=', ''))?.length], [32, 32], 'key: 32 bytes, with or without padding');
+  eq([randomBytes(31).toString('base64'), randomBytes(33).toString('base64'), randomBytes(48).toString('base64'), b32.toString('hex'), randomBytes(32).fill(0xfb).toString('base64url'), `${b32.toString('base64').slice(0, 20)} ${b32.toString('base64').slice(20)}`, ''].map((k) => backupKeyBytes(k)),
+    Array(7).fill(null), 'key: 31, 33 and 48 bytes, hexadecimal, URL alphabet, a space inside, empty: all refused');
+  eq(state({ key: b32.toString('hex') }), 'backup_config_invalid:CAREERS_BACKUP_KEY', 'a 64-character hexadecimal key (43+ characters) is no longer accepted');
+  let sealed = 'refused'; try { await seal(b32.toString('hex'), 'x', new Uint8Array(1)); sealed = 'SEALED'; } catch { /* expected */ } eq(sealed, 'refused', 'nothing is encrypted with a key of another length');
+  // ---- outcome of the processes
+  const register = (job: string) => sql(`select coalesce(string_agg(status||':'||coalesce(error_code,'-')||':'||processed||':'||failed, ',' order by started_at),'') from public.careers_job_runs where job='${job}'`);
+  sql(`delete from public.careers_job_runs where job in ('cv_backup','backup_verify')`, 'service_role'); logs.length = 0;
+  const invalid = await backupDue(maint({ backup: null, backupProblem: { code: 'backup_config_invalid', invalid: ['CAREERS_R2_ENDPOINT'] } }));
+  eq([invalid.ran, invalid.outcome, invalid.processed, invalid.failed, invalid['configured'], invalid['error_code'], invalid['invalid_settings']], [true, 'failed', 0, 1, false, 'backup_config_invalid', ['CAREERS_R2_ENDPOINT']], 'invalid set-up: failed');
+  const missing = await verifyBackups(maint({ backup: null }));
+  eq([missing.outcome, missing.failed, missing['error_code'], register('cv_backup'), register('backup_verify')], ['failed', 1, 'backup_not_configured', 'failed:backup_config_invalid:0:1', 'failed:backup_not_configured:0:1'], 'the run register holds the failure and its reason');
+  eq([logs.filter((l) => l.event === 'backup_unavailable').map((l) => `${l.fields?.['problem']}|${l.fields?.['settings']}`), JSON.stringify(logs).includes(BACKUP_KEY)], [['backup_config_invalid|CAREERS_R2_ENDPOINT', 'backup_not_configured|'], false], 'logged with setting names, no value');
+  sql(`delete from public.careers_job_runs where job in ('cv_backup','backup_verify')`, 'service_role');
+  const due = await runDue(maint({ backup: null })); eq([(due['cv_backup'] as { outcome: string }).outcome, await runDue(maint({ backup: null }))], ['failed', {}], 'the daily trigger records the failure and does not repeat it before its retry time');
+  clock += 56 * 60_000; eq(Object.keys(await runDue(maint({ backup: null }))).includes('cv_backup'), true, 'retried after 55 minutes'); clock -= 56 * 60_000;
+  sql(`delete from public.careers_job_runs where job in ('cv_backup','backup_verify')`, 'service_role');
+  const ok = await backupDue(maint()); eq([ok.ran, ok.outcome, ok['configured'], register('cv_backup')], [true, 'succeeded', true, 'succeeded:-:0:0'], 'working store: succeeded');
+  sql(`insert into public.careers_job_runs(job, lock_expires_at) values('cv_backup', now() + interval '2 minutes')`, 'service_role');
+  const skipped = await backupDue(maint()); eq([skipped.ran, skipped.outcome, sql(`select count(*) from public.careers_job_runs where job='cv_backup'`)], [false, 'skipped', '2'], 'another run active: skipped, nothing recorded');
+  sql(`delete from public.careers_job_runs where job='cv_backup' and finished_at is null`, 'service_role');
+  vault.down = true; const outage = await backupDue(maint()); vault.down = false; eq([outage.outcome, outage['configured'], Number(outage.failed) > 0], ['failed', true, true], 'store unreachable: failed (configured, but not done)');
+  // ---- erasure
+  const untouched = (a: App) => [sql(`select concat_ws('|', a.anonymized_at is null, a.submitted_email is not null, (select count(*) from public.careers_erasure_log e where e.application_id=a.id)) from public.careers_applications a where a.id='${a.id}'`), files.objects.has(`${R}/${a.path}`)];
+  const a = await apply('fictional-p5', { email: 'outage.a@example.invalid' }); await release(a); await backupDue(maint());
+  const none = { ...eraseDeps, records: null, copies: null }, staffNone: StaffDeps = { ...staffDeps, records: null, copies: null };
+  eq([await eraseApplication(none, a.id, 'manual', ADMIN), ...untouched(a)], [{ ok: false, code: 'ledger_unavailable' }, 't|t|0', true], 'no backup store: refused, nothing changed');
+  eq([brief(await staff(S_ADMIN, { action: 'erase', application_id: a.id, reason: 'manual' }, staffNone)), ...untouched(a)], ['503 ledger_unavailable', 't|t|0', true], 'staff endpoint: 503, retryable');
+  eq([brief(await staff(S_EDITOR, { action: 'erase', application_id: a.id, reason: 'manual', backup_outage: 'acknowledged' }, staffNone)), brief(await staff(S_ADMIN, { action: 'erase', application_id: a.id, reason: 'manual', backup_outage: true }, staffNone)), ...untouched(a)],
+    ['403 forbidden', '400 invalid', 't|t|0', true], 'the acknowledgement is for an Admin only and has one exact form');
+  vault.down = true; eq([await eraseApplication(eraseDeps, a.id, 'retention', null), ...untouched(a)], [{ ok: false, code: 'ledger_unavailable' }, 't|t|0', true], 'store unreachable, no acknowledgement (as the automatic retention run calls it): refused, repeated by the next run');
+  // During the outage, with the Admin's acknowledgement: erased in the live systems, answered as "pending", never as complete.
+  const before = [...vault.objects.keys()].filter((k) => k.startsWith('erasure/')).length;
+  const forced = await staff(S_ADMIN, { action: 'erase', application_id: a.id, reason: 'data_request', backup_outage: 'acknowledged' });
+  const body = 'file' in forced ? {} : forced.body;
+  eq([brief(forced), body['application'], body['backup_record'], body['backup_pending'], sql(`select concat_ws('|', a.anonymized_at is not null, a.submitted_email is null, (select count(*) from public.careers_erasure_log e where e.application_id=a.id or e.candidate_id='${a.candidate}')) from public.careers_applications a where a.id='${a.id}'`), files.objects.has(`${R}/${a.path}`), [...vault.objects.keys()].filter((k) => k.startsWith('erasure/')).length - before],
+    ['200 ok', 'anonymized', 'pending', 1, 't|t|2', false, 0], 'erased; the durable records and the removal of the backup copy are pending');
+  eq(logs.some((l) => l.event === 'erasure_without_backup_record' && l.fields?.['application'] === a.id && l.fields?.['by'] === ADMIN), true, 'the decision is logged with the Admin');
+  vault.down = false;
+  eq(await restoreDocument(maint(), a.doc), 'refused', 'the copy that is still in the store cannot be restored');
+  const healed = await backupDue(maint());
+  eq([healed.outcome, healed['erasure_records_written'], healed['removed'], vault.objects.has(copyKey(a.doc)), vault.objects.has(recordKey({ application_id: a.id, candidate_id: null, scope: 'anonymized' })!), vault.objects.has(recordKey({ application_id: null, candidate_id: a.candidate, scope: 'full' })!)],
+    ['succeeded', 2, 1, false, true, true], 'the next daily backup writes both records and removes the copy');
+  const exp = await readExport({ db }), ledger = await recoveryLedger(vault, BACKUP_KEY, exp);
+  eq([ledger.erasures.some((e) => e.application_id === a.id), (await verifyBackups(maint())).failed, await ledgerProblems({ db })], [true, 0, []], 'recovery ledger complete; weekly check clean');
+  // While the store answers, the acknowledgement changes nothing: the record is written first, as always.
+  const c = await apply('fictional-p5', { email: 'outage.c@example.invalid' }); const normal = await staff(S_ADMIN, { action: 'erase', application_id: c.id, reason: 'manual', backup_outage: 'acknowledged' });
+  eq(['file' in normal ? '' : normal.body['backup_record'], vault.objects.has(recordKey({ application_id: c.id, candidate_id: null, scope: 'anonymized' })!)], ['stored', true], 'store reachable: recorded first');
+  const again = await staff(S_ADMIN, { action: 'erase', application_id: c.id, reason: 'manual' }); eq(['file' in again ? '' : again.body['application'], 'file' in again ? '' : again.body['backup_record']], ['already', 'earlier'], 'repeat');
 });
 
 const failed = results.filter((r) => !r[1]);

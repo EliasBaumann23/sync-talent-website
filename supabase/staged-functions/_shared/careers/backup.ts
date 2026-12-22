@@ -11,6 +11,7 @@
 import { lockedRun, type RunDeps, type RunResult } from './housekeeping.ts';
 import type { ErasureRecord, ErasureRecords } from './erasure.ts';
 import { sha256Hex, type FileStore } from './ports.ts';
+import { r2Problems, type R2Config } from './s3.ts';
 
 export interface BackupStore {
   put(key: string, bytes: Uint8Array): Promise<void>;
@@ -18,7 +19,25 @@ export interface BackupStore {
   remove(key: string): Promise<void>;                    // a missing object is not an error
   list(prefix: string): Promise<string[]>;
 }
-export interface BackupDeps extends RunDeps { store: FileStore; releasedBucket: string; maxBytes: number; backup: BackupStore | null; backupKey: string }
+/** Why there is no backup store: nothing set at all, or something set that cannot be used (names only, never values). */
+export interface BackupProblem { code: 'backup_not_configured' | 'backup_config_invalid'; invalid: string[] }
+export interface BackupDeps extends RunDeps { store: FileStore; releasedBucket: string; maxBytes: number; backup: BackupStore | null; backupKey: string; backupProblem?: BackupProblem | null }
+
+/** The key as its 32 bytes, or null: standard base64 of exactly 32 bytes (44 characters, or 43 without the padding). */
+export function backupKeyBytes(secret: string): Uint8Array | null {
+  if (!/^[A-Za-z0-9+/]{43}=?$/.test(secret)) return null;
+  try { const raw = Uint8Array.from(atob(secret), (c) => c.charCodeAt(0)); return raw.length === 32 ? raw : null; } catch { return null; }
+}
+/** The five backup settings, normalized (surrounding white space and line breaks removed, trailing "/" of the address
+ *  removed) and checked strictly. The backup is usable only when all five are valid; otherwise `problem` says whether
+ *  nothing is set or which settings cannot be used. There is no silent "off": every backup process reports the problem. */
+export function backupSetup(v: { endpoint: string; bucket: string; accessKeyId: string; secretAccessKey: string; key: string }): { r2: R2Config | null; key: string; problem: BackupProblem | null } {
+  const r2 = { endpoint: v.endpoint.trim().replace(/\/+$/, ''), bucket: v.bucket.trim(), accessKeyId: v.accessKeyId.trim(), secretAccessKey: v.secretAccessKey.trim() }, key = v.key.trim();
+  if (!r2.endpoint && !r2.bucket && !r2.accessKeyId && !r2.secretAccessKey && !key) return { r2: null, key: '', problem: { code: 'backup_not_configured', invalid: [] } };
+  const invalid = [...r2Problems(r2), ...(backupKeyBytes(key) ? [] : ['CAREERS_BACKUP_KEY'])];
+  return invalid.length ? { r2: null, key: '', problem: { code: 'backup_config_invalid', invalid } } : { r2, key, problem: null };
+}
+const unavailable = (d: BackupDeps) => { const p = d.backupProblem ?? { code: 'backup_not_configured' as const, invalid: [] }; d.log('backup_unavailable', { problem: p.code, settings: p.invalid.join(',') }); return { processed: 0, failed: 1, configured: false, error_code: p.code, invalid_settings: p.invalid }; };
 
 export const INVENTORY_DAYS = 35;
 const T = 'careers_application_documents';
@@ -28,9 +47,8 @@ export const copyKey = (documentId: string) => `cv/${documentId}`;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 async function key(secret: string): Promise<CryptoKey> {
-  let raw: Uint8Array;
-  try { raw = Uint8Array.from(atob(secret.trim()), (c) => c.charCodeAt(0)); } catch { throw new Error('backup key unreadable'); }
-  if (raw.length !== 32) throw new Error('backup key must be 32 bytes');
+  const raw = backupKeyBytes(secret.trim());
+  if (!raw) throw new Error('backup key must be base64 of exactly 32 bytes');
   return crypto.subtle.importKey('raw', raw as BufferSource, 'AES-GCM', false, ['encrypt', 'decrypt']);
 }
 /** AES-256-GCM with a fresh nonce; the label (document id or inventory name) is authenticated, so a copy cannot be passed off as another document's. */
@@ -59,9 +77,13 @@ async function removeErased(d: BackupDeps & { backup: BackupStore }, alive: () =
 
 export function backupDue(d: BackupDeps, batch = 10): Promise<RunResult> {
   return lockedRun(d, 'cv_backup', 180, async (alive) => {
-    if (!d.backup) return { processed: 0, failed: 0, configured: false };
+    if (!d.backup) return unavailable(d);   // a failed run with its reason in the register, never a success
     const b = { ...d, backup: d.backup };
     const erased = await removeErased(b, alive); let processed = 0, failed = erased.failed;
+    // Erasures made while the store could not take their record: written now, before today's export, so that the
+    // records in the store are complete again within a day. Not a failure of this run; it is reported and logged.
+    let recordsWritten = 0;
+    try { recordsWritten = await rewriteErasureRecords(b); if (recordsWritten) d.log('erasure_records_completed', { written: recordsWritten }); } catch { failed += 1; }
     for (const doc of await d.db.select<Doc>(T, `select=id,storage_path,sha256,size_bytes&released_at=not.is.null&deleted_at=is.null&backed_up_at=is.null&order=released_at.asc&limit=${batch}`)) {
       if (!(await alive())) break;
       try {
@@ -91,7 +113,7 @@ export function backupDue(d: BackupDeps, batch = 10): Promise<RunResult> {
         }
       } catch { d.log('export_failed'); failed += 1; }
     }
-    return { processed, failed, removed: erased.removed, exported, configured: true };
+    return { processed, failed, removed: erased.removed, exported, erasure_records_written: recordsWritten, configured: true };
   });
 }
 
@@ -313,9 +335,20 @@ export function recoveryProblems(exp: DbExport, ledger: unknown): string[] {
 }
 
 /** Weekly: every copy is read back, decrypted and compared with the document's checksum; copies nothing accounts for are removed. */
+/** Writes the durable record of every erasure the database knows and the store does not hold (an erasure made during a
+ *  backup outage with the Admin's acknowledgement, or a record the store lost). Returns how many were written. */
+async function rewriteErasureRecords(d: BackupDeps & { backup: BackupStore }): Promise<number> {
+  const stored = new Set(await d.backup.list('erasure/')); let rewritten = 0;
+  for (const e of await d.db.select<ErasureRecord>('careers_erasure_log', 'select=application_id,candidate_id,scope,reason,erased_at&scope=in.(anonymized,full)&order=erased_at.desc&limit=5000')) {
+    const name = recordKey(e); if (!name || stored.has(name)) continue;
+    await erasureRecords(d.backup, d.backupKey)!.record(e); stored.add(name); rewritten += 1;
+  }
+  return rewritten;
+}
+
 export function verifyBackups(d: BackupDeps, batch = 40): Promise<RunResult> {
   return lockedRun(d, 'backup_verify', 180, async (alive) => {
-    if (!d.backup) return { processed: 0, failed: 0, configured: false };
+    if (!d.backup) return unavailable(d);   // a failed run with its reason in the register, never a success
     const b = { ...d, backup: d.backup };
     const erased = await removeErased(b, alive); let processed = 0, failed = erased.failed, removed = erased.removed;
     for (const doc of await d.db.select<{ id: string; sha256: string }>(T, `select=id,sha256&backed_up_at=not.is.null&deleted_at=is.null&order=backup_verified_at.asc.nullsfirst&limit=${batch}`)) {
@@ -354,14 +387,7 @@ export function verifyBackups(d: BackupDeps, batch = 40): Promise<RunResult> {
     // Every erasure the database knows has its record in the store (it is written first; a missing one means the store
     // lost it or an erasure ran while no store was configured). Rewritten at once, and reported.
     let rewritten = 0;
-    try {
-      const stored = new Set(await d.backup.list('erasure/'));
-      for (const e of await d.db.select<ErasureRecord>('careers_erasure_log', 'select=application_id,candidate_id,scope,reason,erased_at&scope=in.(anonymized,full)&order=erased_at.desc&limit=5000')) {
-        const name = recordKey(e); if (!name || stored.has(name)) continue;
-        await erasureRecords(d.backup, d.backupKey)!.record(e); stored.add(name); rewritten += 1;
-      }
-      if (rewritten) { d.log('erasure_record_missing', { rewritten }); failed += 1; }
-    } catch { failed += 1; }
+    try { rewritten = await rewriteErasureRecords(b); if (rewritten) { d.log('erasure_record_missing', { rewritten }); failed += 1; } } catch { failed += 1; }
     // Erasure ledger against the live records.
     try { const problems = await ledgerProblems(d); if (problems.length) { d.log('erasure_ledger_inconsistent', { problems: problems.join(',') }); failed += 1; } } catch { failed += 1; }
     return { processed, failed, removed, export_verified: exportDay, erasure_records_rewritten: rewritten, configured: true };

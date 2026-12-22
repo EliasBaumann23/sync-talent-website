@@ -7,7 +7,7 @@ import { control } from '@/components/careers/Common';
 import {
   actorLabel, candidateName, consentLabels, consentSummary, currentDocument, cvState, describeEvent, formatBytes, formatDate, formatDateTime, safeProfileLink, sourceLabel,
 } from '@/lib/careers/recruiter';
-import { isTestPosition, type ApplicationDetail, type DocumentMeta, type EraseReason } from '@/lib/careers/recruiter-data';
+import { EraseError, isTestPosition, type ApplicationDetail, type DocumentMeta, type EraseReason } from '@/lib/careers/recruiter-data';
 import { APPS_KEY, useRecruiter } from './context';
 import { CvBadge, StatusBadge, StatusControl } from './StatusControl';
 
@@ -182,13 +182,15 @@ function PrivacyActions({ app, anonymized }: { app: ApplicationDetail; anonymize
   const [reason, setReason] = useState<EraseReason>('data_request');
   const [typed, setTyped] = useState('');
   const refresh = () => qc.invalidateQueries({ queryKey: [APPS_KEY] });
-  const erase = useMutation({ mutationFn: () => api.erase(app.id, reason), onSuccess: () => setOpen(null), onSettled: refresh });
+  const [outage, setOutage] = useState(false);
+  const erase = useMutation({ mutationFn: () => api.erase(app.id, reason, outage), onSuccess: () => setOpen(null), onSettled: refresh });
+  const storeDown = erase.error instanceof EraseError && erase.error.code === 'ledger_unavailable';
   const withdraw = useMutation({ mutationFn: () => api.withdrawFutureConsent(app.id), onSuccess: () => setOpen(null), onSettled: refresh });
   if (anonymized || role !== 'admin') return null;
   const future = consentSummary(app.consents, 'talent_pool').state === 'granted';
   const held = app.status === 'hired' || app.candidate?.retention_class === 'hired' || app.candidate?.retention_class === 'legal_hold';
   const busy = erase.isPending || withdraw.isPending;
-  const close = () => { if (!busy) { setOpen(null); setTyped(''); erase.reset(); withdraw.reset(); } };
+  const close = () => { if (!busy) { setOpen(null); setTyped(''); setOutage(false); erase.reset(); withdraw.reset(); } };
   return (
     <div className="mt-8 border-t border-border pt-6" data-testid="app-privacy-actions">
       <h3 className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">Privacy requests (Admin)</h3>
@@ -220,6 +222,12 @@ function PrivacyActions({ app, anonymized }: { app: ApplicationDetail; anonymize
             <input className={control} value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" />
           </label>
           {erase.error && <p role="alert" className="text-sm text-destructive">{erase.error.message}</p>}
+          {(storeDown || outage) && (
+            <label className="flex items-start gap-3 border-l-2 border-destructive pl-4 text-sm" data-testid="erase-during-outage">
+              <input type="checkbox" className="mt-1" checked={outage} onChange={(e) => setOutage(e.target.checked)} />
+              <span>Erase now although the backup store is unreachable. The application is erased here at once; its off-site erasure record and the removal of the CV backup copy follow with the next daily backup. Use this only when the outage lasts and the request cannot wait.</span>
+            </label>
+          )}
           <div className="flex flex-wrap gap-3"><Button variant="destructive" disabled={busy || typed.trim() !== app.reference} onClick={() => erase.mutate()}>{erase.isPending ? 'Erasing…' : 'Erase permanently'}</Button><Button variant="outline" disabled={busy} onClick={close}>Cancel</Button></div>
         </DialogContent>
       </Dialog>

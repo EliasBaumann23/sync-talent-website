@@ -1,12 +1,12 @@
 // Wiring shared by the functions: environment, database, file storage, backup store and mailer. Deno only; the
 // isolated tests never import this file and supply their own stand-ins for everything it creates.
 import { createClient } from 'npm:@supabase/supabase-js@2.119.0';
-import { backupCopies, erasureRecords, type BackupStore } from './backup.ts';
+import { backupCopies, backupSetup, erasureRecords, type BackupStore } from './backup.ts';
 import { defaults } from './config.ts';
 import { resendMailer, type EmailConfig, type Mailer } from './email.ts';
 import type { MaintenanceDeps } from './maintenance.ts';
 import { restDb, type FileStore } from './ports.ts';
-import { r2Configured, r2Store } from './s3.ts';
+import { r2Store } from './s3.ts';
 import { STORE_TIMEOUT_MS } from './scanner.ts';
 
 export const env = (k: string) => Deno.env.get(k) ?? '';
@@ -40,10 +40,11 @@ export const store: FileStore & { signDownload(bucket: string, path: string, sec
 };
 export const db = restDb(`${url}/rest/v1`, serviceKey);
 
-// Backup: all five values or none. Anything missing or malformed: no backup store, and the backup processes report "not configured".
-const r2 = { endpoint: env('CAREERS_R2_ENDPOINT').replace(/\/+$/, ''), bucket: env('CAREERS_R2_BUCKET'), accessKeyId: env('CAREERS_R2_ACCESS_KEY_ID'), secretAccessKey: env('CAREERS_R2_SECRET_ACCESS_KEY') };
-export const backupKey = env('CAREERS_BACKUP_KEY');
-export const backup: BackupStore | null = r2Configured(r2) && backupKey.length >= 43 ? r2Store(r2) : null;
+// Backup: five values, normalized and checked strictly (backup.ts: backupSetup). Anything missing or malformed: no backup
+// store, every backup process records a FAILED run with the reason, and an erasure is refused until the store answers.
+const setup = backupSetup({ endpoint: env('CAREERS_R2_ENDPOINT'), bucket: env('CAREERS_R2_BUCKET'), accessKeyId: env('CAREERS_R2_ACCESS_KEY_ID'), secretAccessKey: env('CAREERS_R2_SECRET_ACCESS_KEY'), key: env('CAREERS_BACKUP_KEY') });
+export const backupKey = setup.key, backupProblem = setup.problem;
+export const backup: BackupStore | null = setup.r2 ? r2Store(setup.r2) : null;
 
 // Email: all values or none. The addresses are settings, not code.
 const address = /^(?:[^<>@\r\n]{1,80} <[^\s<>@]+@[^\s<>@]+\.[^\s<>@]{2,}>|[^\s<>@]+@[^\s<>@]+\.[^\s<>@]{2,})$/;
@@ -53,5 +54,5 @@ export const email: EmailConfig | null = mailReady ? { from: mail.from, replyTo:
 export const mailer: Mailer | null = mailReady ? resendMailer(mail.key) : null;
 
 export const maintenanceDeps = (startedMs: number): MaintenanceDeps => ({ db, store, quarantineBucket: defaults.quarantineBucket, releasedBucket: defaults.releasedBucket, maxBytes: defaults.maxBytes,
-  backup, backupKey, copies: backupCopies(backup), records: erasureRecords(backup, backupKey), mailer, email, log, nowMs: () => Date.now(), startedMs });
+  backup, backupKey, backupProblem, copies: backupCopies(backup), records: erasureRecords(backup, backupKey), mailer, email, log, nowMs: () => Date.now(), startedMs });
 export { backupCopies, defaults, erasureRecords };
