@@ -179,3 +179,9 @@ Prepared, not executed on hosted, authorization pending: `acceptance-reopen.sql`
 - Covered on hosted: server-side intake, release of clean CVs, antivirus verdict (T04), encrypted backup copy (T05), backup removal on erasure (T06), recovery of a lost file (T07), no restore of erased or unreleased data (T08), export and erasure records (T09, T14), email accepted by the provider (T12), four maintenance processes (T11).
 - Not verified: the three restore answers shown in Cloud Shell, email delivery events and inbox receipt, Scheduler state and the `stop` command (owner side).
 - Final state: applications off, fictional vacancies archived, temporary identity deleted, 0 un-erased applications, 0 stored files. No production launch.
+
+## Package 6 (22 Dec 2026, UTC): operator evidence recorded; remediation phase closed; readiness review (read-only)
+
+- Reported by Elias: restore Z `restored`, X `refused`, Y `refused` (HTTP 200); `email_events` `accepted:10`, `provider:not_permitted` (the sending-only key stays restricted, by decision); `stop`: secret file removed, production Scheduler `careers-scanner-poll` PAUSED, no temporary jobs; loop: 7 backup runs, 21 configured, 0 not configured, 0 non-200; last export 179 rows, last backup check succeeded.
+- Remediation acceptance criteria met; limitations and the consolidated results: `docs/careers/package-6-final-report.md`.
+- Review findings: 7 advisor findings assessed (6 intended or low, leaked-password protection open); no real Privacy Notice recorded; site dependency vulnerabilities; Supabase plan decision open. Nothing changed on hosted.
