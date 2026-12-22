@@ -224,3 +224,18 @@ Prepared, not executed on hosted, authorization pending: `acceptance-reopen.sql`
 - Read-only check, 21:21 UTC: advisor lists 6 security findings (2 tables with access rules on and no policy; `careers_public_jobs` callable signed-out and signed-in; `careers_role` and `careers_use_download_grant` callable signed-in); the leaked-password finding is no longer listed. Database: 1 account, 0 test identities, 2 confirmed authenticators, 1 session (two-step), 1 active staff member, 0 active vacancies, 0 fictional active, `careers_native_applications_enabled()` is `SELECT false`, `careers_role()` contains the two-step check. Privacy notices recorded: only `ACCEPTANCE-TEST-1` (en, es).
 - Nothing deployed, migrated, published or changed on hosted. Handbook (sections 0, 14, 15, 16) and launch register (sections 6, 7) finalized.
 
+
+## Controlled launch mandate: notice publication commit prepared (22 Dec 2026, 21:39 to 21:45 UTC)
+
+Reported by Elias (O), not readable from here: Supabase Pro active, USD 25 a month base, Spend Cap on; Micro compute
+completed (1 GB, 60 connections, us-east-1); Site URL corrected to `https://sync-talent.io`; reset address in the
+redirect list; two-step sign-in on all six owner accounts (Supabase, Google Cloud, Cloudflare, Resend, Netlify,
+GitHub); sign-in with the new password succeeded; Netlify locked; Scheduler last confirmed paused; legal approval of
+Privacy Notice v1.0 in English and Spanish; effective date = publication date; simplified notice declined.
+
+Done by Lovable: site code only. `ST-PRIVACY-CAREERS-v1.0` moved to the published list with effective date
+2026-12-22, wording untouched (checksums en `1fbfdee4d62175bf28d9dc36a2994279cb31a04bac9d866dc6ea5802214bf32f`,
+es `2e8dd0dd7a58e3eddbda0137428cde2cc125df77889f4ee88f4b997531de18e4`). 67 site tests, build, page checked in both
+languages. Commit: "Careers: publish Privacy Notice ST-PRIVACY-CAREERS-v1.0 (en, es), effective 2026-12-22".
+Hosted: nothing changed. Not published, not registered; applications off; Scheduler not touched. Read-only state
+at 21:42 UTC: `launch-readiness.md` section 6.

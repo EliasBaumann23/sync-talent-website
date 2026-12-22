@@ -9,15 +9,15 @@ Operator steps, package and decisions of the final execution phase: `final-execu
 
 | # | Requirement | Status | Evidence | Operator action left | Risk or limitation | Owner | Rollback |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| B1 | Privacy Notice v1.0 public in en and es | implemented, not published; locally tested | wording equals the documents word for word (checksums en `1fbfdee4…f32f`, es `2e8dd0dd…18e4`); page shows no notice | legal approval; authorize publication date (layout correction approved 22 Dec) | checksums change if a word changes | Elias | remove the published entries, republish |
+| B1 | Privacy Notice v1.0 public in en and es | implemented in the publication commit; locally tested; NOT YET PUBLISHED | legal approval of both texts confirmed (O 22 Dec 21:39 UTC); effective date 2026-12-22 in the code; wording unchanged (checksums en `1fbfdee4…f32f`, es `2e8dd0dd…18e4`); 67 site tests; page checked in both languages (17 sections, 8 subsections each) | publish the commit in Netlify by hand on 22 Dec (Mexico City); if published on a later day, the date is corrected first | checksums change if a word changes | Elias | publish the previous deploy |
 | B1a | Notice registered in the database | prepared | `scripts/careers/privacy-notice.ts` prints the statement | authorize after publication | form stays closed until registered | Elias, Lovable | none needed (append-only; a newer version supersedes) |
-| B1b | Short-form notice in the form | wording proposed (`privacy-notice-simplified-v1-proposal.md`), not approved, not in the site | form shows the confidentiality sentence, a link, the version, both consents and one sentence quoted from section 7 | supply the short-form wording if legal requires it | — | Elias | — |
+| B1b | Short-form notice in the form | DECLINED for this release (decision 22 Dec); not in the site | the form keeps its point-of-collection information: confidentiality sentence, direct link to the full notice, version and date, mandatory recruitment consent, separate optional unchecked Talent Pool consent, and the section 7 sentence that acceptance is not a client-transfer authorization | — | — | Elias | — |
 | B1c | Client-transfer authorization record | manual written-consent workflow accepted for the initial release (decision 22 Dec) | consent records allow only `recruitment` and `talent_pool` | follow handbook section 4 (email plus note) | evidence lives in email and notes, not in a dedicated record | Elias | — |
 | B1d | Rights-request register screen | manual workflow accepted for the initial release (decision 22 Dec) | table exists, no screen | handbook section 5 | deadlines tracked by hand | Elias | — |
 | B2 | Two-step sign-in screens | live; used on hosted | O 22 Dec: two authenticators enrolled and tested; G5 confirmed (sign-out, sign-in with a code, Positions and Applications); sign-in again after the dashboard changes and after the password change | — | — | Elias | — |
 | B2a | Backend enforcement (Migration G, staff functions) | installed and qualified on hosted, 22 Dec 2026 | functions deployed, 53 of 53 files match; fingerprint `0ffcdb61…adeb` equals the rehearsal; post-check as documented; Q01 to Q09 and F01 pass | — | acceptance scripts' temporary Admin cannot act without an authenticator | Elias, Lovable | rollback text in the migration file, then the functions (never the other way round) |
-| B3 | Password rules, leaked-password check, session limits | done (O 22 Dec); advisor finding gone (verified 21:21 UTC) | O: length 12, four character classes, leaked-password protection, secure email and password change, current password required, time-box 12 h, inactivity 1 h, token 3600 s, refresh reuse 10 s with compromise protection; advisor now lists 6 findings, the leaked-password one is no longer among them | confirm the reset-link address is in the redirect list and the owner Supabase account has two-step sign-in (not reported) | actual expiry of the session limits not tested | Elias | switch back in the dashboard |
-| B4 | Supabase Pro | active (O 22 Dec), USD 25 a month base, Spend Cap on | operator report; not readable from here | confirm the Micro compute upgrade completed; enter the first invoice in the cost register | Micro compute: initiated, NOT VERIFIED | Elias | downgrade at period end |
+| B3 | Password rules, leaked-password check, session limits | done (O 22 Dec); advisor finding gone (verified 21:21 UTC) | O: length 12, four character classes, leaked-password protection, secure email and password change, current password required, time-box 12 h, inactivity 1 h, token 3600 s, refresh reuse 10 s with compromise protection; advisor now lists 6 findings, the leaked-password one is no longer among them | Site URL corrected to `https://sync-talent.io`, reset address in the redirect list, two-step sign-in on all six owner accounts (O 22 Dec 21:39 UTC); nine Lovable redirect entries remain, see section 6 | actual expiry of the session limits not tested | Elias | switch back in the dashboard |
+| B4 | Supabase Pro | active (O 22 Dec), USD 25 a month base, Spend Cap on | operator report; not readable from here | enter the first invoice in the cost register | Micro compute completed (O): 1 GB, 60 connections, us-east-1 | Elias | downgrade at period end |
 | B5 | Dependencies | implemented; locally tested; the 3 remaining advisories accepted (not in any built file) | 96 → 3 advisories (2 moderate, 1 low, development tools only); `/mcp` endpoint and its package removed (Elias's choice); build, 67 site tests, 7 browser checks | publish with the site | 3 remain (development tools) | Lovable | restore `package.json`, `bun.lock` |
 | B6 | Handbook | done | `operations-handbook.md` | read and correct | — | Elias | — |
 | B7 | Emergency erasure during a backup outage | isolated qualification accepted (decision 22 Dec) | section 5 | — | never exercised on hosted | Elias | — |
@@ -83,27 +83,42 @@ Recovery drill R05 (hosted R2 data, isolated database, O): no ledger without the
 Remaining risk: the email is the only evidence outside database and store. Compensating controls: mailbox retention,
 Admin-only use, the "not complete" answer, the weekly `records` check, handbook section 6.
 
-## 6. Remaining sequence to launch (state of 22 Dec 2026, 21:21 UTC; each step needs Elias's authorization)
+## 6. Controlled launch: state, decision and sequence (22 Dec 2026, 21:45 UTC)
 
-Done: dependency updates and two-step screens built; staff functions deployed and compared; two authenticators;
-Migration G installed and qualified; Supabase Pro and the dashboard checklist (O); Netlify locked (O).
+Three separate things: **technical readiness** (reached, subject to steps 1 to 3), **production activation** (not
+started, steps 4 to 6), **first-day verification** (step 7). Every step keeps its own authorization.
 
-1. Elias: confirm the Micro compute upgrade, the reset-link redirect address and two-step sign-in on the owner accounts.
-2. Elias: legal approval of Privacy Notice v1.0 (en, es), decision on the short form, effective date.
-3. Lovable, on authorization: move the notice from `preparedNotices` to `publishedNotices` with the date (and the short
-   form if approved); typecheck, site tests, checksum test. No wording change.
-4. Elias: publish that commit in Netlify by hand (the lock stays on). Check `/careers/privacy` in both languages.
-   Rollback: publish the previous deploy.
-5. Lovable, on authorization: register the version in the database (`scripts/careers/privacy-notice.ts` prints the
-   statement; append-only). Check both languages are in force and supersede `ACCEPTANCE-TEST-1`.
-6. Lovable: closed-state check (applications off, no fictional vacancy active, 0 pending erasure records, last backup
-   and backup check clean, enforcement on, fingerprint recorded).
-7. On authorization: applications on (`proposed-native-switch-on.sql`), first real native vacancy approved and published.
-8. Elias: resume the production Scheduler (`gcloud scheduler jobs resume careers-scanner-poll --location us-east4
-   --project sync-talent-atlas-scanner`).
-9. First day: one run of every maintenance process succeeded; first application seen end to end; emails received;
-   Resend dashboard checked.
-Stop at any step: applications off and Scheduler paused (handbook section 13).
+Closed-state check, read 21:42 UTC: 1 account, 0 test identities, 2 authenticators, 1 active staff member, vacancies
+1 draft and 2 archived (none active, no fictional one open), applications off (`SELECT false`), enforcement on,
+0 stored files, erasure ledger 16, latest run of all six maintenance processes succeeded with 0 failed (19:22 to
+19:27 UTC), only `ACCEPTANCE-TEST-1` notices registered. Pending erasure records: 0 at the last operator `events`
+read; not readable from the database, re-read in step 4.
+
+| # | Who | Step | Expected | Rollback |
+| --- | --- | --- | --- | --- |
+| 1 | Elias | Netlify: publish the publication commit by hand; the lock stays on | `/careers/privacy` shows version `ST-PRIVACY-CAREERS-v1.0`, effective 2026-12-22, in English and Spanish | publish the previous deploy (`main@2008210`) |
+| 2 | Lovable | Compare both live texts with the approved texts (checksums), confirm the live deploy is the approved commit | both equal | — |
+| 3 | Lovable, on authorization | Register both versions (`bun scripts/careers/privacy-notice.ts` prints the two statements; effective from 2026-12-22 06:00 UTC); confirm they are selected instead of `ACCEPTANCE-TEST-1` | 2 rows added; v1.0 selected for en and es | append-only; a newer version supersedes |
+| 4 | Elias, on his own decision | Cloud Shell: `gcloud scheduler jobs resume careers-scanner-poll --location us-east4 --project sync-talent-atlas-scanner`; after 35 minutes Lovable reads the run register | `state: ENABLED`; a new succeeded run of the backup, backup check and email processes with 0 failed; scanner trigger answered | `gcloud scheduler jobs pause …` (same arguments) |
+| 5 | Lovable, on authorization | `proposed-native-switch-on.sql`, unchanged | applications on; the form opens only for an active native vacancy | `proposed-native-switch-off.sql` |
+| 6 | Elias, on separate authorization per vacancy | Approve and publish the first real native vacancy in the Admin portal (the JARVA draft is NOT covered) | vacancy public with an Apply button; form shows v1.0 | archive the vacancy |
+| 7 | Elias, Lovable | First day: first application end to end (CV scanned and released, confirmation email received, notification received, download logged); Resend dashboard shows the two emails delivered; next backup run exports the application; Supabase and Google Cloud usage looked at | all seen | steps 5 and 4 in reverse |
+
+Order rule: the Scheduler runs and one clean maintenance cycle is seen (step 4) before applications are switched on
+(step 5), so scanning, backup, clean-up and email are working before a first application can exist. Stop at any step:
+applications off, Scheduler paused (handbook section 13).
+
+Redirect list. The site uses one address only: the password reset link, built from the address of the page the
+request is made on. Production needs the Site URL `https://sync-talent.io` and `https://sync-talent.io/reset-password`,
+nothing else. The nine Lovable entries are needed only to test a password reset from a Lovable preview or from
+`mexico-talent-guide.lovable.app`; none is needed in production, and wildcard entries are the ones to remove first.
+Recommendation: remove all nine (nothing removed; needs authorization and is done by Elias in the dashboard).
+
+Password reset. The page asks for a new password of at least 12 characters and, with an authenticator registered,
+for a code before the password is changed; the backend states any rule the password misses. NOT TESTED on hosted
+with the new rules (it would change the Admin password): in particular whether the "current password required"
+setting also applies to a reset link is unknown. If a reset link is ever refused, recovery stays possible through
+the Supabase dashboard (handbook section 1); both authenticators stay registered.
 
 ## 7. Final technical acceptance (consolidated; no test repeated for this summary)
 
@@ -119,6 +134,6 @@ Stop at any step: applications off and Scheduler paused (handbook section 13).
 
 Limitations kept as documented: A03 through the form not executed; S04, S05, S06, R01 local only; emergency erasure
 during a backup outage local only (section 5); email delivery events and inbox receipt not verifiable from here;
-E13 timing sensitivity; session-limit expiry not tested; Micro compute not verified; Scheduler, Netlify and Supabase
+E13 timing sensitivity; session-limit expiry not tested; password reset not tested on hosted with the new rules; Scheduler, Netlify and Supabase
 plan state are operator reports; cloud cost from invoices not verified. Advisor (21:21 UTC): 6 security findings,
 assessment unchanged from `package-6-final-report.md` (2 no risk, 4 low); 9 performance notes, not blocking.

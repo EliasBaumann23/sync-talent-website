@@ -139,3 +139,7 @@ The erasure records added in this cycle are a few hundred bytes each and need tw
 ## Update 22 Dec 2026: Supabase Pro active (owner-reported)
 
 Supabase Pro was activated by Elias on 22 Dec 2026: USD 25 a month base (about USD 300 a year), Spend Cap on. This supersedes the "not approved" and "Free plan" entries above for Supabase. A Micro compute upgrade was initiated; its completion and any effect on the amount are not confirmed. Enter the actual amount from the first invoice. No other paid service was activated.
+
+## Update 22 Dec 2026, 21:39 UTC: Micro compute confirmed (owner-reported)
+
+Micro compute completed (1 GB, 60 connections, us-east-1). Recurring cost of the Careers module at launch: Supabase Pro USD 25 a month base (about USD 300 a year), Spend Cap on; whether the plan's included compute credit covers Micro in full is to be read from the first invoice. Google Cloud, Cloudflare R2 and Resend: usage-based, expected within free allowances at launch volume, NOT VERIFIED until the first invoices. No other paid service; nothing was activated by Lovable.

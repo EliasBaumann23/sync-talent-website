@@ -170,5 +170,8 @@ Full register: `launch-readiness.md`.
 | Any hosted change | rehearsal, fingerprint, authorization, entry in the deployment register | Elias, Lovable |
 
 ## 16. Publication, activation and rollback
-Sequence: `launch-readiness.md` section 6. Rollback of each part: section 13. Order of rollback is the reverse of
+Sequence, commands, expected results and first-day checks: `launch-readiness.md` section 6. The Scheduler is resumed
+and one clean maintenance cycle is seen before applications are switched on. Privacy Notice in force:
+`ST-PRIVACY-CAREERS-v1.0` (full text only; no short form). A change of wording is a new version, published and then
+registered; the old one is never edited. Rollback of each part: section 13. Order of rollback is the reverse of
 activation: Scheduler paused, applications off, then the site, then (only if needed) enforcement before functions.

@@ -8,24 +8,23 @@ const SUMS: Record<string, string> = {
   es: '2e8dd0dd7a58e3eddbda0137428cde2cc125df77889f4ee88f4b997531de18e4',
 };
 
-describe('Privacy Notice ST-PRIVACY-CAREERS-v1.0 (prepared, not published)', () => {
-  it('nothing is published: the page shows no notice and the form cannot open', () => {
-    expect(publishedNotices).toHaveLength(0);
-    expect(noticeInForce('en')).toBeNull();
-    expect(noticeInForce('es')).toBeNull();
+describe('Privacy Notice ST-PRIVACY-CAREERS-v1.0 (published)', () => {
+  it('only the approved version is published, in both languages, and nothing else is waiting', () => {
+    expect(publishedNotices.map((n) => `${n.version}/${n.language}/${n.effectiveDate}`)).toEqual(['ST-PRIVACY-CAREERS-v1.0/en/2026-12-22', 'ST-PRIVACY-CAREERS-v1.0/es/2026-12-22']);
+    expect(preparedNotices).toHaveLength(0);
   });
-  it('the prepared wording is exactly the supplied wording (checksum of each language)', async () => {
-    expect(preparedNotices.map((n) => `${n.version}/${n.language}`)).toEqual(['ST-PRIVACY-CAREERS-v1.0/en', 'ST-PRIVACY-CAREERS-v1.0/es']);
-    for (const n of preparedNotices) expect(await noticeChecksum(n.body)).toBe(SUMS[n.language]);
+  it('the published wording is exactly the approved wording (checksum of each language)', async () => {
+    for (const n of publishedNotices) expect(await noticeChecksum(n.body)).toBe(SUMS[n.language]);
   });
-  it('once published with a date it is the version in force from that date, in both languages', () => {
-    const published = preparedNotices.map((n) => ({ ...n, effectiveDate: '2027-02-01' }));
-    expect(noticeInForce('en', new Date('2027-01-31T12:00:00Z'), published)).toBeNull();
-    expect(noticeInForce('es', new Date('2027-02-01T12:00:00Z'), published)?.version).toBe('ST-PRIVACY-CAREERS-v1.0');
-    expect(findNotice('ST-PRIVACY-CAREERS-v1.0', 'en', published)?.language).toBe('en');
+  it('it is the version in force from its effective date, in both languages, and not before', () => {
+    expect(noticeInForce('en', new Date('2026-12-21T12:00:00Z'))).toBeNull();
+    expect(noticeInForce('es', new Date('2026-12-22T12:00:00Z'))?.version).toBe('ST-PRIVACY-CAREERS-v1.0');
+    expect(noticeInForce('en', new Date('2027-06-01T12:00:00Z'))?.language).toBe('en');
+    expect(findNotice('ST-PRIVACY-CAREERS-v1.0', 'en')?.language).toBe('en');
+    expect(findNotice('ACCEPTANCE-TEST-1', 'en')).toBeNull();
   });
   it('the layout marks lose no word: 17 sections and 8 subsections per language', () => {
-    for (const n of preparedNotices) {
+    for (const n of publishedNotices) {
       const blocks = noticeBlocks(n.body);
       expect(blocks.filter((b) => b.kind === 'section')).toHaveLength(17);
       expect(blocks.filter((b) => b.kind === 'subsection')).toHaveLength(8);
@@ -35,6 +34,6 @@ describe('Privacy Notice ST-PRIVACY-CAREERS-v1.0 (prepared, not published)', () 
     }
   });
   it('the form states, in the words of the notice, that consent is not a transfer authorization', () => {
-    for (const n of preparedNotices) expect(n.body).toContain(copy[n.language].noticeTransfer);
+    for (const n of publishedNotices) expect(n.body).toContain(copy[n.language].noticeTransfer);
   });
 });
