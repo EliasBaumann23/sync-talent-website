@@ -1,7 +1,7 @@
 // LOCAL ONLY. Fills a directory that stands in for the backup store with what the hosted store holds after a backup
 // run: the encrypted export of the local test database (db/<day>) and one encrypted record per erasure (erasure/...).
 //   bun tests/careers/recovery/make_drill_store.ts <directory>        key: CAREERS_BACKUP_KEY; DRILL_SKIP_RECORDS=1 leaves the records out
-import { erasureRecords, exportName, readExport, sealExport } from '../../../supabase/staged-functions/_shared/careers/backup.ts';
+import { erasureRecords, exportName, readExport, recordKey, sealExport } from '../../../supabase/staged-functions/_shared/careers/backup.ts';
 import type { ErasureRecord } from '../../../supabase/staged-functions/_shared/careers/erasure.ts';
 import type { Db } from '../../../supabase/staged-functions/_shared/careers/ports.ts';
 import { dirStore } from '../../../scripts/careers/dir-store.ts';
@@ -13,5 +13,5 @@ const db = { rpc: async () => JSON.parse(sql('set role service_role; select publ
 const exp = await readExport({ db }), store = dirStore(dir), name = exportName(exp.created_at.slice(0, 10));
 await store.put(name, (await sealExport(key, name, exp)).sealed);
 let records = 0;
-if (process.env['DRILL_SKIP_RECORDS'] !== '1') for (const e of (exp.tables['careers_erasure_log'] ?? []) as unknown as ErasureRecord[]) { await erasureRecords(store, key)!.record(e); records += 1; }
+if (process.env['DRILL_SKIP_RECORDS'] !== '1') for (const e of (exp.tables['careers_erasure_log'] ?? []) as unknown as ErasureRecord[]) { if (!recordKey(e)) continue; await erasureRecords(store, key)!.record(e); records += 1; }
 console.log(`${name}: ${Object.values(exp.counts).reduce((a, b) => a + b, 0)} rows; ${records} erasure records`);

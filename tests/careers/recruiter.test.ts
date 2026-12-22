@@ -110,3 +110,17 @@ describe('fictional preview pages open on preview addresses only', () => {
     for (const host of ['mexico-talent-guide.lovable.app', 'sync-talent.io', 'www.sync-talent.io', 'sync-talent.netlify.app', 'id-preview--x.lovable.app.evil.example', 'project--576827f6-0a63-4b47-882f-1a6db1d213fc.lovable.app']) expect(isPreviewHost(host)).toBe(false);
   });
 });
+
+describe('erasure record outside the database', () => {
+  const at = '2026-12-22T10:00:00.000Z';
+  it('an erasure is stored only when the backup store confirms nothing is outstanding for it', async () => {
+    const { erasureRecordState } = await import('@/lib/careers/recruiter-data');
+    expect(erasureRecordState({ store: 'available', pending: [] }, 'a')).toBe('stored');
+    expect(erasureRecordState({ store: 'available', pending: [{ application_id: 'a', erased_at: at }] }, 'a')).toBe('pending');
+    expect(erasureRecordState({ store: 'available', pending: [{ application_id: 'b', erased_at: at }] }, 'a')).toBe('stored');
+  });
+  it('while the backup store does not answer, a listed erasure is unconfirmed, never stored', async () => {
+    const { erasureRecordState } = await import('@/lib/careers/recruiter-data');
+    expect(erasureRecordState({ store: 'unavailable', pending: [{ application_id: 'a', erased_at: at }] }, 'a')).toBe('unconfirmed');
+  });
+});

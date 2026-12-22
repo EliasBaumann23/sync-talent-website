@@ -84,6 +84,7 @@ export function fixtureApi({ role, empty, conflictNext }: FixtureOptions): Recru
   const me = role === 'admin' ? FIXTURE_ADMIN : FIXTURE_EDITOR;
   const pause = () => new Promise((resolve) => setTimeout(resolve, 250));
   let counter = 0;
+  const pendingRecords: Array<{ application_id: string | null; erased_at: string }> = [];
   return {
     async positions() { await pause(); return positions; },
     async counts() {
@@ -136,15 +137,24 @@ export function fixtureApi({ role, empty, conflictNext }: FixtureOptions): Recru
       app.events.unshift({ id: uuid(60000 + ++counter), event_type: 'cv_download_started', detail: {}, actor_user_id: me, created_at: now }, { id: uuid(60000 + ++counter), event_type: 'cv_download_authorized', detail: {}, actor_user_id: me, created_at: now });
       return { file: new Blob(['%PDF-1.4\n% FICTIONAL preview document\n%%EOF\n'], { type: 'application/pdf' }), filename: `CV-${app.reference}.pdf` };
     },
-    async erase(id) {
+    async erase(id, _reason, duringBackupOutage) {
       await pause();
       const app = apps.find((a) => a.id === id);
       if (role !== 'admin') throw new Error('Only an Admin can erase an application.');
-      if (!app || app.anonymized_at) return;
+      // Preview only: the option of the dialog stands for an outage, so that the "not complete" state can be seen.
+      const outcome = duringBackupOutage ? { complete: false, recordPending: true, noticeSent: true } : { complete: true, recordPending: false, noticeSent: false };
+      if (!app || app.anonymized_at) return outcome;
+      if (duringBackupOutage) pendingRecords.push({ application_id: id, erased_at: new Date().toISOString() });
       const now = new Date().toISOString();
       Object.assign(app, { anonymized_at: now, updated_at: now, first_name: null, last_name: null, email: null, phone: null, location: null, current_position: null, linkedin_url: null, comments: null, notes: [] });
       app.documents.forEach((d) => { d.deleted_at ??= now; d.original_filename = 'removed'; });
       app.events.unshift({ id: uuid(60000 + ++counter), event_type: 'anonymized', detail: {}, actor_user_id: me, created_at: now });
+      return outcome;
+    },
+    async erasureRecords() {
+      await pause();
+      if (role !== 'admin') throw new Error('Only an Admin can see the erasure records.');
+      return { store: 'available', pending: [...pendingRecords] };
     },
     async withdrawFutureConsent(id) {
       await pause();

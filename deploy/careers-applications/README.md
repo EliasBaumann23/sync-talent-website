@@ -17,6 +17,8 @@ The deployment script sets one setting, `CAREERS_TURNSTILE_SITE_KEY` (public val
 Turnstile secret, the hostname list and all other settings are not touched. Settings for email and backup are entered
 by Elias himself (`docs/careers/email-and-backup-accounts.md`).
 
+Package 6 remediation (22 Dec 2026): `gcp-operator.sh` (scheduler, records, events, start, restore, stop, drill), `recovery-drill.sh`, `acceptance/acceptance-targeted.ts`. Sequence, rollback and status: `docs/careers/package-6-remediation.md`. To return to the functions deployed on 22 Dec, deploy from that package's folder; `-Rollback` returns to the state before Package 5.
+
 Local simulation of the whole acceptance sequence: `bash tests/careers/acceptance/run_local.sh` (never contacts hosted).
 
 Migrations E and F must be installed before the deployment. Tests of these scripts: `tests/careers/deploy/run.sh` (stand-in CLI), `tests/careers/acceptance/run_interruptions.sh` (eight interruption scenarios, local simulation).

@@ -9,6 +9,7 @@ import {
 } from '@/lib/careers/recruiter';
 import { EraseError, isTestPosition, type ApplicationDetail, type DocumentMeta, type EraseReason } from '@/lib/careers/recruiter-data';
 import { APPS_KEY, useRecruiter } from './context';
+import { ErasureRecordNote } from './ErasureRecords';
 import { CvBadge, StatusBadge, StatusControl } from './StatusControl';
 
 const NOTE_MAX = 5000;
@@ -48,6 +49,7 @@ function Detail({ app }: { app: ApplicationDetail }) {
         <p className="mt-2 break-words text-muted-foreground">{app.position ? `${app.position.title} (${app.position.reference})` : 'Position not available'}</p>
         {isTestPosition(app.position) && <p role="note" className="mt-5 border-l-2 border-accent pl-4 text-sm" data-testid="app-test-record">Acceptance-test record with fictional data. It is not included in the application counters.</p>}
         {anonymized && <p role="note" className="mt-5 border-l-2 border-accent pl-4 text-sm">This application was anonymized on {formatDate(app.anonymized_at ?? '')}. Personal information has been removed and the record can no longer be changed.</p>}
+        {anonymized && <ErasureRecordNote applicationId={app.id} />}
         <div className="mt-6 grid gap-6 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
           <Facts items={[
             ['Status', <StatusBadge key="s" status={app.status} />],
@@ -225,7 +227,7 @@ function PrivacyActions({ app, anonymized }: { app: ApplicationDetail; anonymize
           {(storeDown || outage) && (
             <label className="flex items-start gap-3 border-l-2 border-destructive pl-4 text-sm" data-testid="erase-during-outage">
               <input type="checkbox" className="mt-1" checked={outage} onChange={(e) => setOutage(e.target.checked)} />
-              <span>Erase now although the backup store is unreachable. The application is erased here at once; its off-site erasure record and the removal of the CV backup copy follow with the next daily backup. Use this only when the outage lasts and the request cannot wait.</span>
+              <span>Erase now although the backup store is unreachable. The application is erased here at once, and a notice with its identifiers is sent to the team mailbox first; without that notice nothing is erased. The erasure is not complete until the backup store holds its record, which the system writes by itself when the store answers again. Keep the notice until then. Use this only when the outage lasts and the request cannot wait.</span>
             </label>
           )}
           <div className="flex flex-wrap gap-3"><Button variant="destructive" disabled={busy || typed.trim() !== app.reference} onClick={() => erase.mutate()}>{erase.isPending ? 'Erasing…' : 'Erase permanently'}</Button><Button variant="outline" disabled={busy} onClick={close}>Cancel</Button></div>

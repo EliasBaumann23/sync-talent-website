@@ -9,8 +9,14 @@
 //   fetch  db/2027-01-31 <sealed file>                     download one object as it is stored
 //   open   <sealed file> db/2027-01-31 <export.json>       decrypt it
 //   check  <export.json>                                   consistency of the export
-//   ledger <export.json> <ledger.json>                     ALL erasure records from the store. Complete or nothing:
-//                                                          if the store cannot prove completeness, no file is written
+//   ledger <export.json> <ledger.json> <notices>           ALL erasure records from the store. Complete or nothing:
+//                                                          if the store cannot prove completeness, no file is written.
+//                                                          <notices> is MANDATORY: a text file holding every message
+//                                                          "Careers: erasure without backup record" from the team
+//                                                          mailbox (saved or pasted, any order), or the exact word
+//                                                          NONE-RECEIVED after the mailbox was searched and holds none.
+//                                                          An erasure made during a backup outage is known only from
+//                                                          its message until the store has the record.
 //   scrub  <export.json> <ledger.json> <clean.json>        MANDATORY: applies every erasure to the export
 //   sql    <clean.json> <load.sql> <enable-access.sql>     only for a scrubbed export: the load script and the
 //                                                          script that opens staff access and the public list afterwards
@@ -19,6 +25,7 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { EXPORT_TABLES, exportProblems, LedgerIncomplete, openExport, recoveryLedger, recoveryProblems, scrubExport, unseal, type BackupStore, type DbExport, type RecoveryLedger } from '../../supabase/staged-functions/_shared/careers/backup.ts';
 import { sha256Hex } from '../../supabase/staged-functions/_shared/careers/ports.ts';
+import { parseNotices } from '../../supabase/staged-functions/_shared/careers/notice.ts';
 import { r2Configured, r2Store } from '../../supabase/staged-functions/_shared/careers/s3.ts';
 import { dirStore } from './dir-store.ts';
 
@@ -46,8 +53,15 @@ if (cmd === 'list') {
   need(1); const problems = exportProblems(json<DbExport>(a[0]!));
   console.log(problems.length ? `PROBLEMS: ${problems.join(', ')}` : 'consistent'); process.exit(problems.length ? 1 : 0);
 } else if (cmd === 'ledger') {
-  need(2); const exp = json<DbExport>(a[0]!);
-  try { const l = await recoveryLedger(store(), key, exp); writeFileSync(a[1]!, JSON.stringify(l)); console.log(`complete: ${l.records} erasure records, listed ${l.listed_at}, for the export of ${l.for_export}`); }
+  if (a.length !== 3) fail('RECOVERY MUST NOT CONTINUE. No ledger file was written: the statement about emergency erasure notices is missing. Give a file with every message "Careers: erasure without backup record" from the team mailbox, or NONE-RECEIVED after searching the mailbox.');
+  const exp = json<DbExport>(a[0]!);
+  let emergency: 'none_received' | ReturnType<typeof parseNotices> = 'none_received';
+  if (a[2] !== 'NONE-RECEIVED') {
+    let text = ''; try { text = readFileSync(a[2]!, 'utf8'); } catch { fail(`RECOVERY MUST NOT CONTINUE. No ledger file was written: ${a[2]} cannot be read`); }
+    try { emergency = parseNotices(text); } catch (e) { fail(`RECOVERY MUST NOT CONTINUE. No ledger file was written: ${e instanceof Error ? e.message : 'the notices could not be read'}`); }
+    if (emergency.length === 0) fail('RECOVERY MUST NOT CONTINUE. No ledger file was written: the notices file holds no erasure notice. If the mailbox holds none, say NONE-RECEIVED.');
+  }
+  try { const l = await recoveryLedger(store(), key, exp, emergency); writeFileSync(a[1]!, JSON.stringify(l)); console.log(`complete: ${l.records} erasure records (${l.emergency.declared === 'none_received' ? 'no emergency notice, as stated' : `${l.emergency.notices} emergency notices given, ${l.emergency.added} not yet in the store`}), listed ${l.listed_at}, for the export of ${l.for_export}`); }
   catch (e) { fail(`RECOVERY MUST NOT CONTINUE. The erasure ledger is not proven complete and no ledger file was written: ${e instanceof LedgerIncomplete ? e.message : 'the records could not be read'}`); }
 } else if (cmd === 'scrub') {
   need(3); const exp = json<DbExport>(a[0]!), ledger = json<RecoveryLedger>(a[1]!);

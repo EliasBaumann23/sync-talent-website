@@ -83,7 +83,7 @@ export function backupDue(d: BackupDeps, batch = 10): Promise<RunResult> {
     // Erasures made while the store could not take their record: written now, before today's export, so that the
     // records in the store are complete again within a day. Not a failure of this run; it is reported and logged.
     let recordsWritten = 0;
-    try { recordsWritten = await rewriteErasureRecords(b); if (recordsWritten) d.log('erasure_records_completed', { written: recordsWritten }); } catch { failed += 1; }
+    try { recordsWritten = await rewriteErasureRecords(b); if (recordsWritten) d.log('erasure_records_completed', { written: recordsWritten, by: 'backup' }); } catch { failed += 1; }
     for (const doc of await d.db.select<Doc>(T, `select=id,storage_path,sha256,size_bytes&released_at=not.is.null&deleted_at=is.null&backed_up_at=is.null&order=released_at.asc&limit=${batch}`)) {
       if (!(await alive())) break;
       try {
@@ -287,9 +287,10 @@ async function exportRun(d: BackupDeps & { backup: BackupStore }): Promise<{ row
 export const recordKey = (e: { application_id?: unknown; candidate_id?: unknown; scope?: unknown }): string | null =>
   (e.scope === 'full' && e.candidate_id ? `erasure/c/${e.candidate_id}` : (e.scope === 'full' || e.scope === 'anonymized') && e.application_id ? `erasure/a/${e.application_id}` : null);
 const RECORD_KEY = /^erasure\/(a|c)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
-async function putRecord(b: BackupStore, secret: string, e: ErasureRecord): Promise<void> {
+async function putRecord(b: BackupStore, secret: string, e: ErasureRecord, writtenLateAt?: string): Promise<void> {
   const name = recordKey(e); if (!name || !RECORD_KEY.test(name)) throw new Error('erasure record without identifier');
-  const body = new TextEncoder().encode(JSON.stringify({ v: 1, application_id: e.application_id, candidate_id: e.candidate_id, scope: e.scope, reason: e.reason, erased_at: e.erased_at }));
+  // written_late_at: only on a record written after its erasure (an erasure during a backup outage): the audit trail of the gap.
+  const body = new TextEncoder().encode(JSON.stringify({ v: 1, application_id: e.application_id, candidate_id: e.candidate_id, scope: e.scope, reason: e.reason, erased_at: e.erased_at, ...(writtenLateAt ? { written_late_at: writtenLateAt } : {}) }));
   await b.put(name, await seal(secret, name, body));
   const back = await b.get(name), plain = back ? await unseal(secret, name, back) : null;   // read back: counted only when the store returns it intact
   if (!plain || plain.length !== body.length || !plain.every((x, i) => x === body[i])) throw new Error('erasure record not confirmed');
@@ -297,12 +298,15 @@ async function putRecord(b: BackupStore, secret: string, e: ErasureRecord): Prom
 export const erasureRecords = (b: BackupStore | null, secret: string): ErasureRecords | null => (b ? { record: (e) => putRecord(b, secret, e) } : null);
 
 export class LedgerIncomplete extends Error {}
-export interface RecoveryLedger { format: 'sync-careers-ledger/1'; complete: true; listed_at: string; for_export: string; records: number; erasures: LedgerEntry[] }
+/** emergency: the operator's statement about erasure notices in the team mailbox (erasures made during a backup outage,
+ *  notice.ts). "none_received": the mailbox was searched and holds none. Without that statement there is no ledger. */
+export interface RecoveryLedger { format: 'sync-careers-ledger/2'; complete: true; listed_at: string; for_export: string; records: number; erasures: LedgerEntry[]; emergency: { declared: 'none_received' | 'supplied'; notices: number; added: number } }
+
 /** The erasure ledger for a recovery, read from the backup store alone (the database may be gone). Complete or nothing:
  *  it throws LedgerIncomplete when the store cannot list or return a record, when a record does not open with the key
  *  or does not match its name, when the listing changes while it is read, and when the export to be restored knows an
  *  erasure for which the store holds no record (which proves that records are missing). */
-export async function recoveryLedger(b: BackupStore, secret: string, exp: DbExport, nowMs: () => number = Date.now): Promise<RecoveryLedger> {
+export async function recoveryLedger(b: BackupStore, secret: string, exp: DbExport, emergency: 'none_received' | ReadonlyArray<LedgerEntry>, nowMs: () => number = Date.now): Promise<RecoveryLedger> {
   const no = (why: string): never => { throw new LedgerIncomplete(why); };
   const listing = async () => { try { return (await b.list('erasure/')).sort(); } catch { return no('the backup store did not list the erasure records'); } };
   const keys = await listing(), erasures: LedgerEntry[] = [], have = new Set<string>();
@@ -322,29 +326,75 @@ export async function recoveryLedger(b: BackupStore, secret: string, exp: DbExpo
     const name = recordKey(row); if (!name) continue;
     if (!have.has(name)) no('the export knows an erasure that has no record in the backup store: the records are not complete');
   }
-  return { format: 'sync-careers-ledger/1', complete: true, listed_at: iso(nowMs()), for_export: exp.created_at, records: erasures.length, erasures };
+  // Erasures made during a backup outage: known only from their notices until the store has the record. Applied like
+  // records. A notice whose record is in the store meanwhile adds nothing.
+  if (emergency !== 'none_received' && !Array.isArray(emergency)) no('no statement about emergency erasure notices');
+  let added = 0;
+  if (emergency !== 'none_received') for (const e of emergency) {
+    const name = recordKey(e); if (!name || !RECORD_KEY.test(name) || !Number.isFinite(Date.parse(e.erased_at))) no('an erasure notice names nothing to erase');
+    if (have.has(name!)) continue;
+    erasures.push(e); have.add(name!); added += 1;
+  }
+  return { format: 'sync-careers-ledger/2', complete: true, listed_at: iso(nowMs()), for_export: exp.created_at, records: erasures.length, erasures,
+    emergency: { declared: emergency === 'none_received' ? 'none_received' : 'supplied', notices: emergency === 'none_received' ? 0 : emergency.length, added } };
 }
 /** Why an export may not be loaded with this ledger (empty: it may). Used by the recovery tool before and after scrubbing. */
 export function recoveryProblems(exp: DbExport, ledger: unknown): string[] {
   const l = ledger as Partial<RecoveryLedger> | null, problems: string[] = [];
-  if (!l || l.format !== 'sync-careers-ledger/1' || l.complete !== true || !Array.isArray(l.erasures) || typeof l.listed_at !== 'string') return ['the ledger file was not produced by the "ledger" command, or is not complete'];
+  if (!l || l.format !== 'sync-careers-ledger/2' || l.complete !== true || !Array.isArray(l.erasures) || typeof l.listed_at !== 'string') return ['the ledger file was not produced by the "ledger" command, or is not complete'];
+  const em = l.emergency;
+  if (!em || (em.declared !== 'none_received' && em.declared !== 'supplied') || !Number.isInteger(em.notices) || (em.declared === 'none_received') !== (em.notices === 0)) return ['the ledger carries no statement about emergency erasure notices'];
   if (l.records !== l.erasures.length) problems.push('the ledger file was altered');
   if (l.for_export !== exp.created_at) problems.push('the ledger was built for another export');
   if (!(Date.parse(l.listed_at) >= Date.parse(exp.created_at))) problems.push('the ledger is older than the export');
   return problems;
 }
 
-/** Weekly: every copy is read back, decrypted and compared with the document's checksum; copies nothing accounts for are removed. */
+const LEDGER = 'select=application_id,candidate_id,scope,reason,erased_at&scope=in.(anonymized,full)&order=erased_at.desc&limit=5000';
 /** Writes the durable record of every erasure the database knows and the store does not hold (an erasure made during a
  *  backup outage with the Admin's acknowledgement, or a record the store lost). Returns how many were written. */
-async function rewriteErasureRecords(d: BackupDeps & { backup: BackupStore }): Promise<number> {
+async function rewriteErasureRecords(d: Pick<BackupDeps, 'db' | 'backupKey' | 'nowMs'> & { backup: BackupStore }): Promise<number> {
   const stored = new Set(await d.backup.list('erasure/')); let rewritten = 0;
-  for (const e of await d.db.select<ErasureRecord>('careers_erasure_log', 'select=application_id,candidate_id,scope,reason,erased_at&scope=in.(anonymized,full)&order=erased_at.desc&limit=5000')) {
+  for (const e of await d.db.select<ErasureRecord>('careers_erasure_log', LEDGER)) {
     const name = recordKey(e); if (!name || stored.has(name)) continue;
-    await erasureRecords(d.backup, d.backupKey)!.record(e); stored.add(name); rewritten += 1;
+    await putRecord(d.backup, d.backupKey, e, iso(d.nowMs())); stored.add(name); rewritten += 1;
   }
   return rewritten;
 }
+/** When the last backup run that completed the erasure records began: every erasure up to then has its record. */
+async function recordsConfirmedAt(d: Pick<BackupDeps, 'db'>): Promise<string | null> {
+  return (await d.db.select<{ started_at: string }>('careers_job_runs', 'select=started_at&job=in.(cv_backup,backup_verify)&status=eq.succeeded&order=started_at.desc&limit=1'))[0]?.started_at ?? null;
+}
+/** Called by EVERY maintenance trigger, before the scheduled processes: an erasure made during a backup outage gets its
+ *  record as soon as the store answers, not with the next daily backup. Costs one database query while nothing is
+ *  outstanding; the store is asked only when an erasure is newer than the last completed backup run. Not a process of
+ *  its own in the run register: it is idempotent, logged, and reported in the answer of the trigger. */
+export async function reconcileErasureRecords(d: BackupDeps): Promise<{ state: 'idle' | 'complete' | 'written' | 'unavailable'; written: number }> {
+  if (!d.backup) return { state: 'idle', written: 0 };   // no store: the backup processes report that failure
+  const since = await recordsConfirmedAt(d);
+  if (!(await d.db.select('careers_erasure_log', `select=id&scope=in.(anonymized,full)${since ? `&erased_at=gt.${encodeURIComponent(since)}` : ''}&limit=1`)).length) return { state: 'idle', written: 0 };
+  try {
+    const written = await rewriteErasureRecords({ ...d, backup: d.backup });
+    if (written) d.log('erasure_records_completed', { written, by: 'trigger' });
+    return { state: written ? 'written' : 'complete', written };
+  } catch { d.log('erasure_records_unavailable'); return { state: 'unavailable', written: 0 }; }
+}
+export interface PendingErasure { application_id: string | null; scope: string; reason: string; erased_at: string }
+/** For the Admin: which erasures have no record in the backup store. Exact while the store answers ("store"). While it
+ *  does not, every erasure since the last completed backup run is listed as unconfirmed ("last_backup"): the list can
+ *  then contain erasures whose record exists, never miss one that lacks it. Identifiers only. */
+export async function erasureRecordStatus(d: Pick<BackupDeps, 'db' | 'backup'>): Promise<{ store: 'available' | 'unavailable'; basis: 'store' | 'last_backup'; confirmed_until: string | null; ledger: number; pending: PendingErasure[] }> {
+  const ledger = await d.db.select<ErasureRecord>('careers_erasure_log', LEDGER), named = ledger.filter((e) => recordKey(e));
+  const brief = (e: ErasureRecord): PendingErasure => ({ application_id: e.application_id, scope: e.scope, reason: e.reason, erased_at: e.erased_at });
+  const until = await recordsConfirmedAt(d);
+  try {
+    if (!d.backup) throw new Error('no backup store');
+    const stored = new Set(await d.backup.list('erasure/'));
+    return { store: 'available', basis: 'store', confirmed_until: until, ledger: named.length, pending: named.filter((e) => !stored.has(recordKey(e)!)).map(brief) };
+  } catch { return { store: 'unavailable', basis: 'last_backup', confirmed_until: until, ledger: named.length, pending: named.filter((e) => !until || Date.parse(e.erased_at) > Date.parse(until)).map(brief) }; }
+}
+
+/** Weekly: every copy is read back, decrypted and compared with the document's checksum; copies nothing accounts for are removed. */
 
 export function verifyBackups(d: BackupDeps, batch = 40): Promise<RunResult> {
   return lockedRun(d, 'backup_verify', 180, async (alive) => {

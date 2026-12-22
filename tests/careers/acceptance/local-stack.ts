@@ -11,7 +11,7 @@ import { backupCopies, erasureRecords, type BackupStore } from '../../../supabas
 import { defaultLimits, defaults, type Config } from '../../../supabase/staged-functions/_shared/careers/config.ts';
 import type { Message } from '../../../supabase/staged-functions/_shared/careers/email.ts';
 import { googleVerifier } from '../../../supabase/staged-functions/_shared/careers/google-identity.ts';
-import { restoreDocument, runDue, runTask, type MaintenanceDeps } from '../../../supabase/staged-functions/_shared/careers/maintenance.ts';
+import { operatorTask, restoreDocument, runDue, runTask, type MaintenanceDeps } from '../../../supabase/staged-functions/_shared/careers/maintenance.ts';
 import { restDb, type FileStore } from '../../../supabase/staged-functions/_shared/careers/ports.ts';
 import { handleScanner, IDENTITY_HEADER } from '../../../supabase/staged-functions/_shared/careers/pull.ts';
 import { readBoundedJson } from '../../../supabase/staged-functions/_shared/careers/scanner.ts';
@@ -69,10 +69,10 @@ const applyDeps: Deps = { db, store: files, cfg, log, randomToken: () => randomB
   verifyBot: async (token) => (typeof token === 'string' && token.length >= 4 ? { ok: true } : { ok: false, reason: 'failed' as const }),   // STAND-IN for Turnstile
   verifyAdminSession: async (s) => (await staffOf(s))?.role === 'admin' };
 const BACKUP_KEY = randomBytes(32).toString('base64'), LOCAL_CRON_SECRET = 'local-cron-secret-0123456789abcdef0123456789';
-const erase = { db, store: files, quarantineBucket: Q, releasedBucket: R, copies: backupCopies(vault), records: erasureRecords(vault, BACKUP_KEY), log, nowMs: () => Date.now() };
-const staffDeps: StaffDeps = { ...erase, maxBytes: defaults.maxBytes, randomToken: () => randomBytes(32).toString('hex'), verifyStaff: staffOf,
+const erase = { db, store: files, quarantineBucket: Q, releasedBucket: R, copies: backupCopies(vault), records: erasureRecords(vault, BACKUP_KEY), notice: null, log, nowMs: () => Date.now() };
+const staffDeps: StaffDeps = { ...erase, backup: vault, maxBytes: defaults.maxBytes, randomToken: () => randomBytes(32).toString('hex'), verifyStaff: staffOf,
   asStaff: async <T,>(s: string, fn: string, args: Record<string, unknown>) => { const r = await fetch(`${REST}/rpc/${fn}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${s}` }, body: JSON.stringify(args) }); if (!r.ok) throw new Error('rpc'); return (await r.json()) as T; } };
-const maintenance = (startedMs: number): MaintenanceDeps => ({ db, store: files, quarantineBucket: Q, releasedBucket: R, maxBytes: defaults.maxBytes, backup: vault, backupKey: BACKUP_KEY, copies: backupCopies(vault), records: erasureRecords(vault, BACKUP_KEY),
+const maintenance = (startedMs: number): MaintenanceDeps => ({ db, store: files, quarantineBucket: Q, releasedBucket: R, maxBytes: defaults.maxBytes, backup: vault, backupKey: BACKUP_KEY, copies: backupCopies(vault), records: erasureRecords(vault, BACKUP_KEY), notice: null, emailEvents: async () => 'delivered',   // STAND-IN for the provider's delivery event
   mailer: { send: async (m: Message) => { sent.push(m); return { ok: true, id: `local-${sent.length}` }; } }, email: { from: 'SYNC TALENT Careers <notifications@example.invalid>', replyTo: 'careers@example.invalid', teamTo: 'team@example.invalid', siteUrl: 'https://example.invalid' },
   log, nowMs: () => Date.now(), startedMs });
 
@@ -177,6 +177,7 @@ const handler = async (req: Request): Promise<Response> => {
       const body = (await req.json().catch(() => ({}))) as Record<string, unknown>, task = String(body['task'] ?? ''), d = maintenance(started);
       if (task === 'due') return json(200, { ok: true, tasks: await runDue(d) });
       if (task === 'backup_restore') return json(200, { ok: true, outcome: await restoreDocument(d, String(body['document_id'] ?? '')) });
+      const report = await operatorTask(d, task); if (report) return json(200, report);
       const run = runTask(d, task); if (!run) return json(400, { ok: false });
       const r = await run; return json(r.outcome === 'failed' ? 500 : 200, { ...r, ok: r.outcome !== 'failed' });
     }

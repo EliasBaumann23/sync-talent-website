@@ -19,10 +19,18 @@ export const ERASE_PROBLEMS: Record<string, string> = {
   backup_pending: 'The backup copy of the CV could not be removed yet, so nothing was anonymized. Please try again later.',
   refused: 'The database refused the erasure. Nothing was anonymized.',
   ledger_unavailable: 'The backup store could not record this erasure, so nothing was changed. Please try again in a few minutes.',
+  notice_unavailable: 'Neither the backup store nor the notice to the team mailbox could record this erasure, so nothing was changed. Please try again later.',
   unavailable: 'This application is not available.',
 };
 /** An erasure that was refused; `code` is the backend's reason (ERASE_PROBLEMS). */
 export class EraseError extends Error { constructor(readonly code: string) { super(ERASE_PROBLEMS[code] ?? 'The erasure could not be completed. Please try again.'); } }
+/** complete is false while anything outside the live systems is outstanding: the record in the backup store, or a CV backup copy still to be removed. */
+export interface EraseOutcome { complete: boolean; recordPending: boolean; noticeSent: boolean }
+/** Erasures whose record in the backup store is outstanding. While the store does not answer, every erasure since the last completed backup run is listed, as unconfirmed. */
+export interface ErasureRecordStatus { store: 'available' | 'unavailable'; pending: Array<{ application_id: string | null; erased_at: string }> }
+export type ErasureRecordState = 'stored' | 'pending' | 'unconfirmed';
+export const erasureRecordState = (status: ErasureRecordStatus, applicationId: string): ErasureRecordState =>
+  (!status.pending.some((p) => p.application_id === applicationId) ? 'stored' : status.store === 'available' ? 'pending' : 'unconfirmed');
 export interface ApplicationRow {
   id: string; reference: string; status: string; source: string; submitted_at: string; anonymized: boolean;
   first_name: string | null; last_name: string | null; location: string | null;
@@ -53,7 +61,9 @@ export interface RecruiterApi {
   downloadCv(documentId: string): Promise<{ file: Blob; filename: string }>;
   /** Admin only. Deletes the stored CV everywhere, then anonymizes the application. Cannot be undone. */
   /** duringBackupOutage: the Admin's decision to erase although the backup store cannot record it right now; it has no effect while the store answers. */
-  erase(applicationId: string, reason: EraseReason, duringBackupOutage?: boolean): Promise<void>;
+  erase(applicationId: string, reason: EraseReason, duringBackupOutage?: boolean): Promise<EraseOutcome>;
+  /** Admin only, read-only. Which erasures still lack their record in the backup store. */
+  erasureRecords(): Promise<ErasureRecordStatus>;
   /** Admin only. Records that the candidate withdrew the consent to be kept for future opportunities. */
   withdrawFutureConsent(applicationId: string): Promise<void>;
 }
@@ -200,8 +210,18 @@ export function supabaseRecruiterApi(client: SupabaseClient<Database>): Recruite
     async erase(applicationId, reason, duringBackupOutage) {
       let res: Response;
       try { res = await staff({ action: 'erase', application_id: applicationId, reason, ...(duringBackupOutage ? { backup_outage: 'acknowledged' } : {}) }, 120_000); } catch (e) { throw e instanceof Error && e.message.startsWith('Your session') ? e : new Error('The erasure could not be completed. Please try again.'); }
-      const body = (await res.json().catch(() => null)) as { ok?: boolean; code?: string } | null;
+      const body = (await res.json().catch(() => null)) as { ok?: boolean; code?: string; complete?: boolean; backup_record?: string; notice?: string } | null;
       if (!res.ok || !body?.ok) throw new EraseError(body?.code ?? '');
+      return { complete: body.complete === true, recordPending: body.backup_record === 'pending', noticeSent: body.notice === 'sent' };   // anything but an explicit "complete" is not complete
+    },
+    async erasureRecords() {
+      const problem = new Error('The state of the erasure records could not be loaded. Please try again.');
+      let res: Response;
+      try { res = await staff({ action: 'erasure_records' }, 30_000); } catch (e) { throw e instanceof Error && e.message.startsWith('Your session') ? e : problem; }
+      const body = (await res.json().catch(() => null)) as { ok?: boolean; store?: string; pending?: unknown } | null;
+      if (!res.ok || !body?.ok || !Array.isArray(body.pending)) throw problem;
+      const pending = body.pending.flatMap((p) => { const r = p as { application_id?: unknown; erased_at?: unknown }; return typeof r.erased_at === 'string' ? [{ application_id: typeof r.application_id === 'string' ? r.application_id : null, erased_at: r.erased_at }] : []; });
+      return { store: body.store === 'available' ? 'available' : 'unavailable', pending };
     },
     // Written with the Admin's own session: the database accepts only a withdrawal, recorded by staff, from an Admin,
     // stamps who recorded it and adds the history entry. The retention date is recalculated by the daily retention run.

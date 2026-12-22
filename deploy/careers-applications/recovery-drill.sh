@@ -43,8 +43,12 @@ grep -aq 'careers_applications' "$T/sealed"; ok "the stored export is not readab
 OUT="$(tool open "$T/sealed" "$NAME" "$T/export.json" 2>&1)"; RC=$?; OUT="$(last "$OUT")"; ok "the export opens with the backup key: ${OUT#export of }" $RC
 [ -s "$T/export.json" ] || stop "the export could not be opened; nothing was loaded"
 OUT="$(tool check "$T/export.json" 2>&1)"; RC=$?; ok "the export is internally consistent" $RC "$(last "$OUT")"
-OUT="$(tool ledger "$T/export.json" "$T/ledger.json" 2>&1)"; RC=$?; OUT="$(last "$OUT")"; ok "the erasure ledger in the store is complete: ${OUT#complete: }" $RC
-[ -s "$T/ledger.json" ] || stop "the erasure ledger is not proven complete, so nothing is loaded. Run the backup check (backup_verify) twice, then repeat the drill. Detail: $OUT"
+tool ledger "$T/export.json" "$T/no-ledger.json" >/dev/null 2>&1; [ ! -e "$T/no-ledger.json" ]; ok "without a statement about emergency erasure notices no ledger is written" $?
+# The statement itself. In a REAL recovery it is the operator's, after searching the team mailbox for "Careers: erasure
+# without backup record". The drill uses DRILL_NOTICES (a file with those messages) or, without it, NONE-RECEIVED.
+NOTICES="${DRILL_NOTICES:-NONE-RECEIVED}"; echo "Emergency erasure notices for this drill: $([ "$NOTICES" = NONE-RECEIVED ] && echo 'none (drill default; a real recovery requires the mailbox search)' || echo "file $NOTICES")"
+OUT="$(tool ledger "$T/export.json" "$T/ledger.json" "$NOTICES" 2>&1)"; RC=$?; OUT="$(last "$OUT")"; ok "the erasure ledger is complete: ${OUT#complete: }" $RC
+[ -s "$T/ledger.json" ] || stop "the erasure ledger is not proven complete, so nothing is loaded. Run "gcp-operator.sh records" (after the remediation is deployed), then repeat the drill. Detail: $OUT"
 tool sql "$T/export.json" "$T/no.sql" "$T/no2.sql" >/dev/null 2>&1; [ ! -e "$T/no.sql" ]; ok "an export that was not scrubbed cannot become a load script" $?
 OUT="$(tool scrub "$T/export.json" "$T/ledger.json" "$T/clean.json" 2>&1)"; RC=$?; OUT="$(last "$OUT")"; ok "every erasure applied to the export: ${OUT#erasures applied: }" $RC
 OUT="$(tool sql "$T/clean.json" "$T/load.sql" "$T/enable.sql" 2>&1)"; RC=$?; OUT="$(last "$OUT")"; OUT="${OUT%%;*}"; ok "load script written: ${OUT#load script: }" $RC

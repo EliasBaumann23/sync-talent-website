@@ -155,3 +155,10 @@ Prepared, not executed on hosted, authorization pending: `acceptance-reopen.sql`
 - 17:38:09 `cv_backup` succeeded in 2.34 s after Elias re-entered `CAREERS_R2_ENDPOINT` and `CAREERS_R2_BUCKET`; operator answer `exported:112, configured:true` (reported by Elias); the exported tables hold 112 rows (observed).
 - Earlier "succeeded" backup runs of 22 Dec (04:23 and 16:55 to 17:31) ran without a store (`configured:false`, reported by Elias). The 10 erasure-ledger entries of run 2 have no record in the store yet.
 - Prepared, not deployed: fail-closed backup correction, targeted acceptance, isolated recovery drill, operator commands. See `docs/careers/package-6-remediation.md`.
+
+## Package 6 (22 Dec 2026, UTC): remediation finalized after Elias's decisions; nothing deployed
+
+- Decisions recorded: fail-closed backup approved; Admin-only emergency erasure kept under six conditions; email fails closed; S04, S05, S06, R01 local-only; A03 not executed through the form.
+- Built and tested locally only: emergency notice outside database and store (`notice.ts`), automatic completion of erasure records on every maintenance trigger, mandatory notice statement in the recovery tool, `emailSetup`, operator tasks `erasure_records` and `email_events`, Admin notes in the Applications module.
+- Hosted, observed read-only 18:21: applications off, 1 account, 0 un-erased applications, 0 stored files, 10 ledger entries without records in the store, last run `cv_backup` 17:38:09.
+- Report and execution sequence: `docs/careers/package-6-remediation.md`. Package: `careers-package-6-remediation-final.zip` (SHA-256 in the line below once built). The earlier `careers-package-6-remediation.zip` is superseded.

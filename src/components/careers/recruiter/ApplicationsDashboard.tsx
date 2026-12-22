@@ -10,6 +10,7 @@ import {
 } from '@/lib/careers/recruiter';
 import type { ApplicationRow } from '@/lib/careers/recruiter-data';
 import { APPS_KEY, UI_KEY, useRecruiter } from './context';
+import { PendingErasuresBanner } from './ErasureRecords';
 import { CvBadge, StatusBadge, StatusControl } from './StatusControl';
 
 type View = 'table' | 'kanban';
@@ -51,6 +52,7 @@ export function ApplicationsDashboard() {
     <>
       <h1 className="text-3xl">Applications</h1>
       <p className="mt-3 text-muted-foreground">Manage candidates across your recruitment mandates.</p>
+      <PendingErasuresBanner />
 
       <section aria-label="All applications" className="mt-8">
         <p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">All applications</p>

@@ -3,7 +3,9 @@
 # They call the existing operator endpoint careers-housekeeping with CAREERS_CRON_SECRET (asked for once, hidden) and
 # never change the production Scheduler job. Nothing here deploys, migrates or opens the acceptance window.
 #   bash gcp-operator.sh scheduler                  read-only: the production job must be PAUSED, no temporary job may exist
-#   bash gcp-operator.sh reconcile                  one backup run and two backup checks (writes missing erasure records to the store)
+#   bash gcp-operator.sh records                    AFTER the remediation is deployed: writes every missing erasure record to the store, reports what is outstanding
+#   bash gcp-operator.sh events                     read-only: what the email provider says became of the emails it accepted (delivered, bounced, ...)
+#   bash gcp-operator.sh reconcile                  only if the remediation is NOT deployed: one backup run and two backup checks (same purpose as "records")
 #   bash gcp-operator.sh start [ROUNDS, default 120]  targeted acceptance: scanner triggers and a backup loop, both in tmux
 #   bash gcp-operator.sh restore <Z> <X> <Y>        targeted acceptance: three restore requests (document ids given by Lovable)
 #   bash gcp-operator.sh stop                       stops both, removes the temporary secret file, shows the Scheduler state
@@ -27,6 +29,14 @@ scheduler() {
 }
 case "${1:-}" in
   scheduler) scheduler ;;
+  records)
+    secret; trap forget EXIT
+    echo "erasure records:"; task '{"task":"erasure_records"}'
+    echo 'Expected: "ok":true,"store":"available","pending":0 and HTTP 200. "written" is the number of records written now (10 on the first call after 22 Dec). HTTP 400: the remediation is not deployed.' ;;
+  events)
+    secret; trap forget EXIT
+    echo "email provider events:"; task '{"task":"email_events"}'
+    echo 'Meaning: "accepted" = emails the provider accepted in the last three days; "events" = the provider'"'"'s last event for each. "provider":"not_permitted" = the provider key may send but not read (nothing is wrong with sending).' ;;
   reconcile)
     secret; trap forget EXIT
     echo "backup run:";          task '{"task":"cv_backup"}'
@@ -40,9 +50,9 @@ case "${1:-}" in
     secret; P="$(task '{"task":"cv_backup"}')"; echo "$P"
     case "$P" in *'"configured":true'*'HTTP 200') echo "BACKUP: configured and working" ;; *) forget; echo "STOP: the backup run did not succeed; nothing was started"; exit 1 ;; esac
     : > "$LOG"
-    tmux new-session -d -s backup "for i in \$(seq 1 90); do for t in cv_backup backup_verify; do printf '%s %s ' \"\$(date -u +%H:%M:%S)\" \$t; curl -s -m 200 -w ' HTTP %{http_code}\n' -K '$F' -H 'Content-Type: application/json' -d \"{\\\"task\\\":\\\"\$t\\\"}\" '$URL'; done; sleep 60; done 2>&1 | tee -a '$LOG'; rm -f -- '$F'; bash"
+    tmux new-session -d -s backup "for i in \$(seq 1 90); do T='cv_backup backup_verify email_retry'; [ \$((i % 10)) = 2 ] && T=\"\$T upload_cleanup limits_purge retention_check\"; for t in \$T; do printf '%s %s ' \"\$(date -u +%H:%M:%S)\" \$t; curl -s -m 200 -w ' HTTP %{http_code}\n' -K '$F' -H 'Content-Type: application/json' -d \"{\\\"task\\\":\\\"\$t\\\"}\" '$URL'; done; sleep 60; done 2>&1 | tee -a '$LOG'; rm -f -- '$F'; bash"
     tmux new-session -d -s pump -c "$SCANNER" "bash gcp-acceptance-pump.sh ${2:-120} 45; bash"
-    sleep 60; tmux capture-pane -p -t pump | grep -v '^$' | tail -6; echo "STARTED: scanner triggers (tmux: pump) and backup loop (tmux: backup). Write \"targeted loop started\" to Lovable." ;;
+    sleep 60; tmux capture-pane -p -t pump | grep -v '^$' | tail -6; echo "STARTED: scanner triggers (tmux: pump) and operator loop (tmux: backup: backup, backup check and email every minute; clean-up, limits and retention every tenth minute). Write \"targeted loop started\" to Lovable." ;;
   restore)
     [ $# -eq 4 ] || { echo "usage: bash gcp-operator.sh restore <Z> <X> <Y>"; exit 2; }; secret
     for id in "$2" "$3" "$4"; do [[ "$id" =~ ^[0-9a-f-]{36}$ ]] || { echo "STOP: not a document id: $id"; exit 2; }; done
@@ -52,7 +62,8 @@ case "${1:-}" in
   stop)
     tmux send-keys -t pump C-c 2>/dev/null && sleep 25; tmux kill-session -t pump 2>/dev/null; tmux kill-session -t backup 2>/dev/null
     forget; scheduler
-    if [ -s "$LOG" ]; then echo "BACKUP LOOP: $(grep -c 'cv_backup' "$LOG") backup runs, $(grep -c '"configured":true' "$LOG") answers configured, $(grep -c '"configured":false' "$LOG") not configured, $(grep -vc 'HTTP 200' "$LOG") answers other than HTTP 200"; echo "last answers:"; tail -4 "$LOG"; fi ;;
+    if [ -s "$LOG" ]; then echo "OPERATOR LOOP: $(grep -c ' cv_backup ' "$LOG") backup runs, $(grep -c '"configured":true' "$LOG") answers configured, $(grep -c '"configured":false' "$LOG") not configured, $(grep -vc 'HTTP 200' "$LOG") answers other than HTTP 200";
+      for t in email_retry upload_cleanup limits_purge retention_check; do echo "  $t: $(grep " $t " "$LOG" | grep -c '"outcome":"succeeded"') succeeded, $(grep " $t " "$LOG" | grep -c '"outcome":"failed"') failed"; done; echo "last answers:"; tail -4 "$LOG"; fi ;;
   drill) exec bash "$HERE/recovery-drill.sh" ;;
   *) sed -n '2,12p' "$0"; exit 2 ;;
 esac

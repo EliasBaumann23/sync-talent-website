@@ -3,7 +3,8 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.119.0';
 import { backupCopies, backupSetup, erasureRecords, type BackupStore } from './backup.ts';
 import { defaults } from './config.ts';
-import { resendMailer, type EmailConfig, type Mailer } from './email.ts';
+import { emailSetup, resendEvents, resendMailer, type EmailConfig, type Mailer } from './email.ts';
+import { erasureNotice } from './notice.ts';
 import type { MaintenanceDeps } from './maintenance.ts';
 import { restDb, type FileStore } from './ports.ts';
 import { r2Store } from './s3.ts';
@@ -46,13 +47,13 @@ const setup = backupSetup({ endpoint: env('CAREERS_R2_ENDPOINT'), bucket: env('C
 export const backupKey = setup.key, backupProblem = setup.problem;
 export const backup: BackupStore | null = setup.r2 ? r2Store(setup.r2) : null;
 
-// Email: all values or none. The addresses are settings, not code.
-const address = /^(?:[^<>@\r\n]{1,80} <[^\s<>@]+@[^\s<>@]+\.[^\s<>@]{2,}>|[^\s<>@]+@[^\s<>@]+\.[^\s<>@]{2,})$/;
-const mail = { key: env('CAREERS_RESEND_API_KEY'), from: env('CAREERS_EMAIL_FROM'), replyTo: env('CAREERS_EMAIL_REPLY_TO'), teamTo: env('CAREERS_TEAM_EMAIL'), siteUrl: env('CAREERS_SITE_URL').replace(/\/+$/, '') };
-const mailReady = mail.key.length >= 20 && address.test(mail.from) && address.test(mail.teamTo) && (!mail.replyTo || address.test(mail.replyTo)) && /^https:\/\/[a-z0-9.-]+$/.test(mail.siteUrl);
-export const email: EmailConfig | null = mailReady ? { from: mail.from, replyTo: mail.replyTo || null, teamTo: mail.teamTo, siteUrl: mail.siteUrl } : null;
-export const mailer: Mailer | null = mailReady ? resendMailer(mail.key) : null;
+// Email: five values, normalized and checked strictly (email.ts: emailSetup). Anything missing or malformed: nothing is
+// sent, the queue is kept, and the email process records a FAILED run with the reason. The addresses are settings, not code.
+const mail = emailSetup({ apiKey: env('CAREERS_RESEND_API_KEY'), from: env('CAREERS_EMAIL_FROM'), replyTo: env('CAREERS_EMAIL_REPLY_TO'), teamTo: env('CAREERS_TEAM_EMAIL'), siteUrl: env('CAREERS_SITE_URL') });
+export const email: EmailConfig | null = mail.config, emailProblem = mail.problem;
+export const mailer: Mailer | null = mail.config ? resendMailer(mail.apiKey) : null;
+export const notice = erasureNotice(mailer, email);   // erasures during a backup outage: the record outside database and store
 
 export const maintenanceDeps = (startedMs: number): MaintenanceDeps => ({ db, store, quarantineBucket: defaults.quarantineBucket, releasedBucket: defaults.releasedBucket, maxBytes: defaults.maxBytes,
-  backup, backupKey, backupProblem, copies: backupCopies(backup), records: erasureRecords(backup, backupKey), mailer, email, log, nowMs: () => Date.now(), startedMs });
+  backup, backupKey, backupProblem, copies: backupCopies(backup), records: erasureRecords(backup, backupKey), notice: null, mailer, email, emailProblem, emailEvents: mail.config ? resendEvents(mail.apiKey) : null, log, nowMs: () => Date.now(), startedMs });
 export { backupCopies, defaults, erasureRecords };

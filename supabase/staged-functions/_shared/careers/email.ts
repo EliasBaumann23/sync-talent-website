@@ -3,6 +3,10 @@
 // provider's idempotency key, so a repeated send of the same row is not delivered twice. An email that fails never
 // affects the application: the row is retried a bounded number of times with growing pauses and then given up.
 // The queue holds no address and no text. Team emails carry no candidate details and no attachment.
+// Sending needs five settings (emailSetup). When they are missing or unusable, the email process is a FAILED run with
+// its reason in the run register, never a success: the queue is kept as it is (no attempt is used up, nothing is given
+// up) and is sent once the settings are corrected. "sent" means: accepted by the provider, with its message id.
+// Whether the provider delivered it is a separate fact (emailEvents); whether it reached an inbox is not known here.
 import { lockedRun, type RunDeps, type RunResult } from './housekeeping.ts';
 import type { Db } from './ports.ts';
 
@@ -11,7 +15,20 @@ export interface Message { to: string; from: string; replyTo: string | null; sub
 export type SendResult = { ok: true; id: string | null } | { ok: false; code: string; retryable: boolean };
 export interface Mailer { send(m: Message): Promise<SendResult> }
 export interface EmailConfig { from: string; replyTo: string | null; teamTo: string; siteUrl: string }   // siteUrl: https origin of the public site and the portal
-export interface EmailDeps extends RunDeps { mailer: Mailer | null; email: EmailConfig | null }
+/** Why nothing can be sent: nothing set at all, or something set that cannot be used (names only, never values). */
+export interface EmailProblem { code: 'email_not_configured' | 'email_config_invalid'; invalid: string[] }
+export interface EmailDeps extends RunDeps { mailer: Mailer | null; email: EmailConfig | null; emailProblem?: EmailProblem | null; emailEvents?: ((providerId: string) => Promise<string | null>) | null }
+
+const ADDRESS = /^(?:[^<>@\r\n]{1,80} <[^\s<>@]+@[^\s<>@]+\.[^\s<>@]{2,}>|[^\s<>@]+@[^\s<>@]+\.[^\s<>@]{2,})$/;
+/** The email settings, normalized (surrounding white space and line breaks removed, trailing "/" of the site address
+ *  removed) and checked strictly. Usable only when all are valid; the reply address alone is optional. */
+export function emailSetup(v: { apiKey: string; from: string; replyTo: string; teamTo: string; siteUrl: string }): { config: EmailConfig | null; apiKey: string; problem: EmailProblem | null } {
+  const apiKey = v.apiKey.trim(), from = v.from.trim(), replyTo = v.replyTo.trim(), teamTo = v.teamTo.trim(), siteUrl = v.siteUrl.trim().replace(/\/+$/, '');
+  if (!apiKey && !from && !replyTo && !teamTo && !siteUrl) return { config: null, apiKey: '', problem: { code: 'email_not_configured', invalid: [] } };
+  const invalid = [...(/^[A-Za-z0-9_-]{20,200}$/.test(apiKey) ? [] : ['CAREERS_RESEND_API_KEY']), ...(ADDRESS.test(from) ? [] : ['CAREERS_EMAIL_FROM']), ...(!replyTo || ADDRESS.test(replyTo) ? [] : ['CAREERS_EMAIL_REPLY_TO']),
+    ...(ADDRESS.test(teamTo) ? [] : ['CAREERS_TEAM_EMAIL']), ...(/^https:\/\/[a-z0-9.-]+$/.test(siteUrl) ? [] : ['CAREERS_SITE_URL'])];
+  return invalid.length ? { config: null, apiKey: '', problem: { code: 'email_config_invalid', invalid } } : { config: { from, replyTo: replyTo || null, teamTo, siteUrl }, apiKey, problem: null };
+}
 
 export const MAX_EMAIL_ATTEMPTS = 8;                    // the database's own ceiling is 12
 export const EMAIL_GIVE_UP_MS = 3 * 24 * 3600_000;      // an email not sent within three days is not sent at all
@@ -77,9 +94,15 @@ export function sendDueEmails(d: EmailDeps, batch = 20): Promise<RunResult> {
     const recent = await d.db.select<{ id: string; language: string; emails: Array<{ kind: string }> }>('careers_applications',
       `select=id,language,emails:careers_email_outbox(kind)&source=eq.web_form&anonymized_at=is.null&submitted_at=gt.${iso(now - EMAIL_GIVE_UP_MS)}&order=submitted_at.asc&limit=200`);
     for (const a of recent) if ((a.emails ?? []).length < 2) await enqueueEmails(d.db, a.id, a.language);
-    // Give up on what is too old to be useful, whether or not sending is configured.
+    // Not configured, or configured wrongly: a FAILED run with its reason. The queue is left exactly as it is: no
+    // attempt is used up and nothing is given up, so every queued email is sent once the settings are corrected.
+    if (!d.mailer || !d.email) {
+      const p = d.emailProblem ?? { code: 'email_not_configured' as const, invalid: [] }, waiting = (await d.db.select(T, 'select=id&status=in.(pending,failed)&limit=1000')).length;
+      d.log('email_unavailable', { problem: p.code, settings: p.invalid.join(','), waiting });
+      return { processed: 0, failed: 1, given_up: 0, waiting, configured: false, error_code: p.code, invalid_settings: p.invalid };
+    }
+    // Give up on what is too old to be useful.
     given_up += await d.db.update(T, `status=in.(pending,failed)&created_at=lt.${iso(now - EMAIL_GIVE_UP_MS)}`, { status: 'dead', last_error_code: 'stale' });
-    if (!d.mailer || !d.email) return { processed, failed, given_up, configured: false };
     const due = await d.db.select<Row>(T, `select=id,application_id,kind,language,status,attempts&or=(and(status.in.(pending,failed),next_attempt_at.lte.${iso(now)}),and(status.eq.sending,locked_until.lt.${iso(now)}))&order=created_at.asc&limit=${batch}`);
     for (const row of due) {
       if (!(await alive())) break;
@@ -103,8 +126,35 @@ export function sendDueEmails(d: EmailDeps, batch = 20): Promise<RunResult> {
         failed += 1;
       }
     }
-    return { processed, failed, given_up, configured: true };
+    // A run in which a send failed is recorded as failed, with the reason; the rows themselves carry the provider's code.
+    return { processed, failed, given_up, configured: true, ...(failed ? { error_code: 'email_send_failed' } : {}) };
   });
+}
+
+/** Operator report, read-only: what the provider says became of the emails it accepted in the last three days
+ *  (its last event per message: delivered, bounced, ...). Counts only. "not_permitted": the provider key may send but
+ *  not read. This is the provider's delivery event, not proof that a person received the message. */
+export async function emailEvents(d: EmailDeps, limit = 20): Promise<{ accepted: number; checked: number; events: Record<string, number>; provider: 'read' | 'not_permitted' | 'not_configured' | 'unreachable' }> {
+  const rows = await d.db.select<{ provider_message_id: string | null }>(T, `select=provider_message_id&status=eq.sent&sent_at=gt.${iso(d.nowMs() - EMAIL_GIVE_UP_MS)}&order=sent_at.desc&limit=${limit}`);
+  const events: Record<string, number> = {}; let checked = 0;
+  if (!d.emailEvents) return { accepted: rows.length, checked, events, provider: 'not_configured' };
+  for (const r of rows) {
+    if (!r.provider_message_id) { events['no_provider_id'] = (events['no_provider_id'] ?? 0) + 1; continue; }
+    let ev: string | null; try { ev = await d.emailEvents(r.provider_message_id); } catch (e) { return { accepted: rows.length, checked, events, provider: e instanceof Error && e.message === 'not_permitted' ? 'not_permitted' : 'unreachable' }; }
+    const name = ev && /^[a-z_]{1,40}$/.test(ev) ? ev : 'unknown'; events[name] = (events[name] ?? 0) + 1; checked += 1;
+  }
+  return { accepted: rows.length, checked, events, provider: 'read' };
+}
+/** The provider's last event for one accepted message. Throws "not_permitted" when the key may not read. */
+export function resendEvents(apiKey: string, fetchFn: typeof fetch = fetch, timeoutMs = 10_000, pauseMs = 600): (providerId: string) => Promise<string | null> {
+  return async (id) => {
+    if (!/^[A-Za-z0-9-]{8,80}$/.test(id)) return null;
+    await new Promise((r) => setTimeout(r, pauseMs));   // the provider allows two requests a second
+    const res = await fetchFn(`https://api.resend.com/emails/${id}`, { signal: AbortSignal.timeout(timeoutMs), headers: { Authorization: `Bearer ${apiKey}` } });
+    if (res.status === 401 || res.status === 403) { await res.body?.cancel(); throw new Error('not_permitted'); }
+    if (!res.ok) { await res.body?.cancel(); if (res.status === 404) return null; throw new Error('unreachable'); }
+    const j = await res.json().catch(() => null); return typeof j?.last_event === 'string' ? j.last_event : null;
+  };
 }
 
 /** Resend, over its HTTPS API. The key never leaves this function; nothing but the status is logged. */

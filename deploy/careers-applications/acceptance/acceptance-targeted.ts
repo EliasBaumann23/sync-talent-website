@@ -179,7 +179,7 @@ if (phase === 'baseline') {
     let erasedAt = new Date().toISOString();
     await check('T06', 'erasure removes the backup copy: an Admin erases X; the file leaves storage, the copy is removed at once, the application is anonymized', async () => {
       const a = app('x'); erasedAt = new Date().toISOString(); const r = await staff(session, { action: 'erase', application_id: a.id, reason: 'data_request' });
-      eq([r.status, r.body?.ok, r.body?.application, r.body?.backup_pending], [200, true, 'anonymized', 0], 'erasure'); if (r.body?.backup_record !== undefined) eq(r.body.backup_record, 'stored', 'durable record');
+      eq([r.status, r.body?.ok, r.body?.application, r.body?.backup_pending], [200, true, 'anonymized', 0], 'erasure'); if (r.body?.backup_record !== undefined) eq([r.body.backup_record, r.body.complete, r.body.notice], ['stored', true, 'none'], 'durable record stored first, answered complete, no emergency notice');
       const d = await doc(a.doc); need(d.deleted_at && d.backup_removed_at, 'the copy is not recorded as removed');
       eq([await stored(Q, a.path), await stored(R, a.path), (await rest(`careers_applications?select=anonymized_at,submitted_email&id=eq.${a.id}`))[0]?.submitted_email, await count(`careers_erasure_log?select=id&or=(application_id.eq.${a.id}${a.candidate ? `,candidate_id.eq.${a.candidate}` : ''})`)], [false, false, null, a.candidate ? 2 : 1], 'files, personal fields, ledger');
       return r.body?.backup_record === undefined ? 'the deployed function does not report backup_record yet (fail-closed correction not deployed)' : '';
@@ -203,13 +203,20 @@ if (phase === 'baseline') {
       const v = await runs('backup_verify', erasedAt), firstOk = v.findIndex((r) => r.status === 'succeeded');
       return firstOk > 0 ? `${firstOk} earlier check(s) failed first (${v.slice(0, firstOk).map((r) => r.error_code ?? `failed ${r.failed}`).join(', ')}): expected once when records of earlier erasures were missing and were written` : '';
     });
-    await check('T12', 'email (M02): the confirmation and the team notification of an application are each accepted by the provider once', async () => {
+    await check('T14', 'erasure records, as the Admin sees them: the backup store answers and no erasure is waiting for its record', async () => {
+      const r = await staff(session, { action: 'erasure_records' }); if (r.status === 400) throw new Skip('the deployed function does not offer this view yet (remediation not deployed)');
+      eq([r.status, r.body?.ok, r.body?.store, r.body?.basis, Array.isArray(r.body?.pending) ? r.body.pending.length : 'none'], [200, true, 'available', 'store', 0], 'view');
+      const rep = await operator('erasure_records'); if (rep) eq([rep['ok'], rep['pending'], rep['written']], [true, 0, 0], 'operator report'); return `${r.body.ledger} erasures in the ledger, each with its record in the store`;
+    });
+    await check('T12', 'email (M02), first of three separate facts: the confirmation and the team notification of an application are each ACCEPTED BY THE PROVIDER once (queue row sent, one attempt, provider message id stored)', async () => {
       const z = app('z'); const rows = () => rest<{ kind: string; status: string; attempts: number; provider_message_id: string | null }>(`careers_email_outbox?select=kind,status,attempts,provider_message_id&application_id=eq.${z.id}&order=kind`);
       await operator('email_retry');
       try { await until('both emails sent', async () => { const r = await rows(); return r.length === 2 && r.every((e) => e.status === 'sent'); }, EMAIL_MIN); }
-      catch { const r = await rows(); throw new Skip(`not sent within ${EMAIL_MIN} minutes (${r.map((e) => `${e.kind}:${e.status}`).join(', ') || 'not queued yet'}): the email run is due every 14 minutes from the scanner trigger`); }
+      catch { const r = await rows(); const last = (await runs('email_retry', since)).pop(); if (last && last.status === 'failed' && /^email_(not_configured|config_invalid)$/.test(last.error_code ?? '')) throw new Error(`the email process failed: ${last.error_code}`);
+        throw new Skip(`not sent within ${EMAIL_MIN} minutes (${r.map((e) => `${e.kind}:${e.status}`).join(', ') || 'not queued yet'})`); }
       const r = await rows(); eq(r.map((e) => [e.kind, e.status, e.attempts, !!e.provider_message_id]), [['candidate_confirmation', 'sent', 1, true], ['team_notification', 'sent', 1, true]], 'outbox');
-      return 'accepted by the provider; arrival in the inbox is confirmed by the owner';
+      const ev = await operator('email_events');
+      return `provider acceptance: verified here. Provider delivery event: ${ev ? `${JSON.stringify(ev['events'])} (${ev['provider']}; local stand-in)` : 'read by the owner with "gcp-operator.sh events" (the provider key is not available to this script)'}. Inbox receipt: not verifiable by any system; the owner states whether the team notification arrived. The candidate address is the provider's test recipient and has no inbox`;
     });
     await check('T10', 'all fictional applications erased through the real erasure path; the last backup copy is removed; neither bucket holds a file of this run', async () => {
       for (const k of ['z', 'y']) { const a = app(k), r = await staff(session, { action: 'erase', application_id: a.id, reason: 'manual' }); eq([r.status, r.body?.ok], [200, true], `erasure of ${k.toUpperCase()}`); }
@@ -218,14 +225,18 @@ if (phase === 'baseline') {
       for (const a of state.apps) eq([await stored(Q, a.path), await stored(R, a.path)], [false, false], `files of ${a.key.toUpperCase()}`);
       eq(await count('careers_applications?select=id,job:careers_jobs!inner(slug)&job.slug=like.acceptance-test-*&anonymized_at=is.null'), 0, 'un-erased fictional applications');
     });
-    await check('T11', 'scheduled maintenance (M01): each process ran successfully from the scanner trigger during this window', async () => {
-      const missing: string[] = [];
+    await check('T11', 'maintenance (M01): each of the four processes completed successfully during this window, as the named task of the operator endpoint or from the scanner trigger (the register does not record which)', async () => {
+      const missing: string[] = [], failed: string[] = [];
       for (const job of ['email_retry', 'upload_cleanup', 'limits_purge', 'retention_check']) {
-        if ((await runs(job, since)).some((r) => r.status === 'succeeded')) continue;
-        const last = (await rest<{ started_at: string }>(`careers_job_runs?select=started_at&job=eq.${job}&status=eq.succeeded&order=started_at.desc&limit=1`))[0]?.started_at;
-        missing.push(`${job} (last success ${last ?? 'never'})`);
+        await operator(job); const r = await runs(job, since);
+        if (r.some((x) => x.status === 'succeeded')) continue;
+        if (r.length) { failed.push(`${job}: ${r.map((x) => x.error_code ?? x.status).join(', ')}`); continue; }
+        missing.push(job);
       }
-      if (missing.length) throw new Skip(`not due in this window: ${missing.join('; ')}. A daily process is due 23 hours after its last success`);
+      need(!failed.length, `a process ran and did not succeed: ${failed.join('; ')}`);
+      if (missing.length) throw new Skip(`not run in this window: ${missing.join(', ')} (the owner's loop "gcp-operator.sh start" runs them as named tasks)`);
+      const trigger = []; for (const job of ['limits_purge', 'retention_check']) trigger.push(`${job} ${(await rest<{ started_at: string }>(`careers_job_runs?select=started_at&job=eq.${job}&status=eq.succeeded&started_at=lt.${encodeURIComponent(since)}&order=started_at.desc&limit=1`))[0]?.started_at ?? 'none'}`);
+      return `last successful run BEFORE this window (trigger-started, when no operator loop was running): ${trigger.join('; ')}`;
     });
   } catch (e) { console.log(`\nRUN STOPPED: ${e instanceof Error ? e.message : String(e)}`); }
   finally {
