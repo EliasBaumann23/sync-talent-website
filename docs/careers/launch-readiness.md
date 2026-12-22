@@ -145,3 +145,10 @@ during a backup outage local only (section 5); email delivery events and inbox r
 E13 timing sensitivity; session-limit expiry not tested; password reset not tested on hosted with the new rules; Scheduler, Netlify and Supabase
 plan state are operator reports; cloud cost from invoices not verified. Advisor (21:21 UTC): 6 security findings,
 assessment unchanged from `package-6-final-report.md` (2 no risk, 4 low); 9 performance notes, not blocking.
+
+## 8. Final decision and activation (22 Dec 2026, 23:41 UTC)
+**Decision: GO.** Native candidate applications are switched on (verified 23:41:11 UTC). No vacancy is published; the form is reachable only once an Admin makes a native vacancy active. Evidence: deployment register, entry of 23:41 UTC.
+
+Blockers B1–B8: none open. Remaining operational limitations (unchanged, see handbook section 14): one Admin only; email delivery confirmed by provider acceptance, not by inbox; emergency erasure qualified in isolation only; provider restore must pass the erasure check before use; timing-sensitive backup test (E13); six advisor findings assessed as no or low risk; three development-only advisories; `ACCEPTANCE-TEST-1` notices remain in the permanent table, superseded by v1.0; Micro compute upgrade and session-limit expiry operator-reported, not verified.
+
+Outstanding operator responsibilities: publish the first real vacancy (separate decision; JARVA not included); first-day checks (handbook section 17); keep Netlify auto publishing locked and publish by hand; monthly cost and Spend Cap review; documented client-presentation authorization and rights requests handled manually.

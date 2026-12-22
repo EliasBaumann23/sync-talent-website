@@ -175,3 +175,20 @@ and one clean maintenance cycle is seen before applications are switched on. Pri
 `ST-PRIVACY-CAREERS-v1.0` (full text only; no short form). A change of wording is a new version, published and then
 registered; the old one is never edited. Rollback of each part: section 13. Order of rollback is the reverse of
 activation: Scheduler paused, applications off, then the site, then (only if needed) enforcement before functions.
+
+## 17. Production state at handover and first day
+State on 22 Dec 2026, 23:41 UTC: applications on; Scheduler `careers-scanner-poll` enabled, every 15 minutes; two-step sign-in enforced; Privacy Notice `ST-PRIVACY-CAREERS-v1.0` (en, es) in force; no vacancy published; Netlify auto publishing locked.
+
+First-day checklist (after the first real vacancy is active):
+1. Open the vacancy page in a private window in both languages; the form shows and links to the full Privacy Notice.
+2. After the first application: it appears in Applications, the CV shows Available only after the scan, and the candidate confirmation is sent.
+3. Cloud Shell, once in the morning and once in the evening: `bash deploy/careers-applications/gcp-operator.sh records` (expect `pending: 0`, `store: available`) and `... reconcile` (expect `configured:true`, `failed:0` on every line). An HTTP 200 alone is not a pass.
+4. Supabase usage page: no spend above the Pro base; Spend Cap still on.
+5. Any failed run, `configured:false`, or pending erasure record: shut down as below and investigate before reopening.
+
+Emergency shutdown, fastest first:
+1. Put every active native vacancy on hold in the Admin portal (the form disappears at once).
+2. Run `docs/careers/proposed-native-switch-off.sql` in the Supabase SQL editor (it refuses while a native vacancy is active, so do step 1 first).
+3. Only if the scanner itself is the problem: `gcloud scheduler jobs pause careers-scanner-poll --location us-east4 --project sync-talent-atlas-scanner`. Pausing also stops email, clean-up and backup, so resume as soon as possible.
+
+Rollback of earlier steps (sections 13 and 16) is unchanged. Never remove two-step enforcement before the functions are rolled back, and never use a provider restore without the erasure check of section 8.

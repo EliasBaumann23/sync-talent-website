@@ -260,3 +260,12 @@ and pending erasure records are not readable from the database; operator reading
 checksums, 0 active or public vacancies, 0 stored files, 0 un-erased applications, email queue unchanged (10 sent, 4 dead,
 none new). `careers_native_applications_enabled()` unchanged (`SELECT false`). Nothing changed on the hosted system.
 Credit balance read before the check: 3.19.
+
+### 22 Dec 2026 23:41 UTC — native applications switched ON (GO)
+- Authorization: Elias, 23:33 UTC, including use of the credit reserve.
+- Operator evidence (Cloud Shell, 23:29 UTC): backup run `configured:true`, `exported:181`, `failed:0`; both backup checks `configured:true`, `failed:0`, `export_verified:2026-12-22`; erasure records `store:available`, `ledger:16`, `pending:0`, `confirmed_until 23:29:23`; both temporary secret files removed (operator-reported).
+- Gate re-read at 23:33:46 UTC: runs since the Scheduler resumed all succeeded with 0 failed (backup 1, backup check 2, email 7, upload clean-up 2); ledger still 16 (no erasure after the confirmation); enforcement on; 1 account, 2 authenticators, 0 test identities; 0 active or fictional vacancies; notice `ST-PRIVACY-CAREERS-v1.0` en/es with the approved checksums; 0 un-erased applications, 0 files.
+- Change: `docs/careers/proposed-native-switch-on.sql` applied unchanged between 23:34 and 23:41 UTC.
+- Verified at 23:41:11 UTC: switch reads `SELECT true`; anonymous may not call it, service role may, not a definer function; two-step enforcement on; notice selection unchanged; 0 public positions; vacancies 1 draft, 2 archived (none published; JARVA untouched); ledger 16.
+- Not done: no vacancy published, no function deployed, no security setting changed, Netlify auto publishing untouched.
+- Reverse: `docs/careers/proposed-native-switch-off.sql` (refuses while a native vacancy is active).
