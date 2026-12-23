@@ -4,14 +4,31 @@ export type Client = Database['public']['Tables']['careers_clients']['Row'];
 export type PublicJob = Omit<Job, 'id' | 'client_id' | 'created_by' | 'updated_by' | 'created_at' | 'updated_at' | 'client_visibility' | 'client_publication_approved' | 'salary_visibility' | 'status'>;
 export const functions = ['Leadership','Commercial','Finance','Operations','Engineering','Technical / Service','Other'];
 export const statuses = ['draft','active','on_hold','closed','archived'] as const;
-// Native applications are switched off in the database; the interface offers no publication for a native vacancy.
-export const nativeUnavailable = 'Native applications are not available yet. A native vacancy can be saved as a draft but cannot be published.';
-export function publicationBlocked(method: string | null | undefined): boolean { return method === 'native'; }
-export function positionActions(role: string, status: string, method?: string): Array<[string,string]> {
+// Whether native applications are switched on is decided by the database alone (careers_native_applications_enabled).
+// The interface only reads that answer: anything other than a fresh, successful `true` (still loading, a failed
+// request, a value that is not a boolean) counts as unknown, and unknown blocks publication exactly like off.
+// The database refuses the publication itself as well, so a stale screen can never publish.
+export type NativeAvailability = 'enabled' | 'disabled' | 'unknown';
+export function nativeAvailability(result: { status: string; data?: unknown } | null | undefined): NativeAvailability {
+ if (!result || result.status !== 'success') return 'unknown';
+ return result.data === true ? 'enabled' : result.data === false ? 'disabled' : 'unknown';
+}
+export const nativeMessages: Record<NativeAvailability, string> = {
+ enabled: 'Native applications are switched on. Once published, candidates apply through the Sync Talent application form.',
+ disabled: 'Native applications are switched off. A native vacancy can be saved as a draft but cannot be published or reactivated.',
+ unknown: 'Native application availability could not be confirmed. A native vacancy can be saved as a draft; publication stays blocked until availability is confirmed.',
+};
+export function publicationBlocked(method: string | null | undefined, availability: NativeAvailability = 'unknown'): boolean { return method === 'native' && availability !== 'enabled'; }
+export function positionActions(role: string, status: string, method?: string, availability: NativeAvailability = 'unknown'): Array<[string,string]> {
  if (role !== 'admin') return [];
- if (publicationBlocked(method) && status !== 'archived') return positionActions(role, status).filter(([target]) => target !== 'active');
+ if (publicationBlocked(method, availability) && status !== 'archived') return positionActions(role, status).filter(([target]) => target !== 'active');
  if (status === 'archived') return [['duplicate','Duplicate'],['draft','Restore Draft']];
  return [['duplicate','Duplicate'], ...(status === 'active' ? [['on_hold','Pause']] : [['active', status === 'draft' ? 'Publish' : 'Reactivate']]), ...(status !== 'closed' ? [['closed','Close']] : []), ['archived','Archive']] as Array<[string,string]>;
+}
+// A publication the server refused: the position stays as it was, and the reason is shown without being treated as success.
+export function publicationRefused(error: unknown): string {
+ const reason = error instanceof Error ? error.message : typeof error === 'object' && error !== null && typeof (error as { message?: unknown }).message === 'string' ? (error as { message: string }).message : '';
+ return `The position was not published. ${reason ? `The server refused the change: ${reason.slice(0, 300)}` : 'The server refused the change.'}`;
 }
 export function localDateInput(value: string | null | undefined): string {
  if (!value) return '';

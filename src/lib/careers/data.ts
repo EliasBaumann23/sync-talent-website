@@ -1,6 +1,17 @@
-import { queryOptions } from '@tanstack/react-query';
+import { queryOptions, useQuery, type QueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
-import type { Job, PublicJob } from './model';
+import { nativeAvailability, type Job, type NativeAvailability, type PublicJob } from './model';
+// The one source for the staff screens: the database switch, read with the staff member's own session. Never cached as
+// fresh, re-read on focus and every minute, and read again immediately before a publication.
+export const nativeAvailabilityQuery=queryOptions({queryKey:['careers-native-availability'],staleTime:0,gcTime:0,retry:false,refetchInterval:60000,refetchOnWindowFocus:true,queryFn:async():Promise<unknown>=>{
+ const {data,error}=await supabase.rpc('careers_native_applications_enabled');
+ if(error)throw new Error('Native application availability could not be read.');
+ return data??null;
+}});
+export function useNativeAvailability():NativeAvailability{const q=useQuery(nativeAvailabilityQuery);return nativeAvailability({status:q.status,data:q.data});}
+export async function confirmNativeAvailability(qc:Pick<QueryClient,'fetchQuery'>):Promise<NativeAvailability>{
+ try{return nativeAvailability({status:'success',data:await qc.fetchQuery({...nativeAvailabilityQuery,staleTime:0})});}catch{return 'unknown';}
+}
 export async function requireStaff() {
  const {data,error}=await supabase.auth.getUser();
  if (error || !data.user) return null;

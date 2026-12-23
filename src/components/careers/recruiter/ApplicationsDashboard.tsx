@@ -71,7 +71,7 @@ export function ApplicationsDashboard() {
       {total === 0 ? (
         <div className="mt-12 border-t border-border py-16 text-center" data-testid="apps-empty">
           <h2 className="text-xl">No applications yet.</h2>
-          <p className="mt-3 text-muted-foreground">Applications will appear here once native candidate submissions are operational.</p>
+          <p className="mt-3 text-muted-foreground">Applications appear here as soon as candidates submit them.</p>
         </div>
       ) : (
         <>

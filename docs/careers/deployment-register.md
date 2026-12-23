@@ -269,3 +269,10 @@ Credit balance read before the check: 3.19.
 - Verified at 23:41:11 UTC: switch reads `SELECT true`; anonymous may not call it, service role may, not a definer function; two-step enforcement on; notice selection unchanged; 0 public positions; vacancies 1 draft, 2 archived (none published; JARVA untouched); ledger 16.
 - Not done: no vacancy published, no function deployed, no security setting changed, Netlify auto publishing untouched.
 - Reverse: `docs/careers/proposed-native-switch-off.sql` (refuses while a native vacancy is active).
+
+### 23 Dec 2026 16:55 UTC — native publication controls corrected (site, not published)
+- Reported by Elias: the OMP native draft could not be published; the staff screens blocked every native vacancy irrespective of the switch. The GO of 22 Dec is qualified accordingly.
+- Change: site code only (see `launch-readiness.md` section 8). No hosted change; read-only checks only.
+- Tests: 78 of 78 site tests, type check, production build. Browser check of the staff screens NOT EXECUTED.
+- Published version stays `0f22935` until Elias publishes by hand; rollback target `0f22935`.
+

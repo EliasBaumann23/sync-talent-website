@@ -152,3 +152,18 @@ assessment unchanged from `package-6-final-report.md` (2 no risk, 4 low); 9 perf
 Blockers B1–B8: none open. Remaining operational limitations (unchanged, see handbook section 14): one Admin only; email delivery confirmed by provider acceptance, not by inbox; emergency erasure qualified in isolation only; provider restore must pass the erasure check before use; timing-sensitive backup test (E13); six advisor findings assessed as no or low risk; three development-only advisories; `ACCEPTANCE-TEST-1` notices remain in the permanent table, superseded by v1.0; Micro compute upgrade and session-limit expiry operator-reported, not verified.
 
 Outstanding operator responsibilities: publish the first real vacancy (separate decision; JARVA not included); first-day checks (handbook section 17); keep Netlify auto publishing locked and publish by hand; monthly cost and Spend Cap review; documented client-presentation authorization and rights requests handled manually.
+
+## 8. Native publication controls: defect and revised acceptance (23 Dec 2026)
+
+Status: **READY FOR CONTROLLED DEPLOYMENT**; production GO withheld until the steps below are done.
+Defect: `publicationBlocked` in `src/lib/careers/model.ts` returned true for every native vacancy, so the positions list, the editor and the preview refused publication regardless of the switch. Not caught on 22 Dec because no native publication was exercised after activation.
+Correction (site only; no database, function, permission or notice change): `nativeAvailabilityQuery` / `useNativeAvailability` / `confirmNativeAvailability` in `src/lib/careers/data.ts` read the existing switch; `nativeAvailability`, `publicationBlocked`, `positionActions`, `nativeMessages`, `publicationRefused` in `model.ts`; `JobEditor`, `AdminPositions`, `JobView` (preview only) use them. Public page and form unchanged.
+Evidence: 78 of 78 site tests, type check and production build passed; hosted read 23 Dec: signed-in staff may call the switch, anonymous may not, and the trigger `careers_validate_job` checks it. NOT EXECUTED: the staff screens in a browser (two-step sign-in cannot be passed from here) and any real publication.
+Rollback target: Netlify deploy of `0f22935` (Deploys, open that deploy, "Publish deploy").
+
+Production acceptance after manual publication (operator):
+1. Admin portal, Positions: the OMP draft shows Publish; Edit shows "Native applications are switched on…" and an enabled Publish button; Preview shows the same sentence. Do not confirm publication.
+2. Network panel: a request `careers_native_applications_enabled` answers `true`.
+3. JARVA and the archived fictional vacancies unchanged; an external draft, if any, still offers Publish.
+4. Only after separate authorization: publish OMP, open `/careers/<slug>` and `/careers/<slug>/apply` in a private window in both languages (form and Privacy Notice link shown), pause it and confirm the form is replaced by the closed message, then reactivate.
+

@@ -179,6 +179,8 @@ activation: Scheduler paused, applications off, then the site, then (only if nee
 ## 17. Production state at handover and first day
 State on 22 Dec 2026, 23:41 UTC: applications on; Scheduler `careers-scanner-poll` enabled, every 15 minutes; two-step sign-in enforced; Privacy Notice `ST-PRIVACY-CAREERS-v1.0` (en, es) in force; no vacancy published; Netlify auto publishing locked.
 
+Correction of 23 Dec 2026: the GO of 22 Dec is qualified. The staff screens still refused every native publication with a fixed rule, so no native vacancy could be published although the database switch was on. Corrected in the site: Publish and Reactivate for a native vacancy now follow the database switch `careers_native_applications_enabled()`, read with the staff member's own session (on focus, every minute, and again immediately before a publication); loading, a failed request or any answer that is not true/false blocks publication. The database trigger `careers_validate_job` remains the authority. Production GO needs this version published by hand in Netlify and the acceptance checklist of `launch-readiness.md` section 8.
+
 First-day checklist (after the first real vacancy is active):
 1. Open the vacancy page in a private window in both languages; the form shows and links to the full Privacy Notice.
 2. After the first application: it appears in Applications, the CV shows Available only after the scan, and the candidate confirmation is sent.
